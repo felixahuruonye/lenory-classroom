@@ -1,65 +1,69 @@
 import React, { useState } from 'react'
 import { useNavigate, Navigate } from 'react-router-dom'
-import { GraduationCap, Mail, Lock, Chrome } from 'lucide-react'
+import { GraduationCap, Mail, Chrome } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
 import { Button } from '../components/ui/Button'
 import { Input } from '../components/ui/Input'
 import { useToast } from '../components/ui/Toast'
 
 export function LoginPage() {
-  const { user, signIn, signInWithGoogle, loading } = useAuth()
+  const { user, signIn, signInWithGoogle, loading, demoMode, switchDemoRole } = useAuth()
   const navigate = useNavigate()
   const { toast } = useToast()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [submitting, setSubmitting] = useState(false)
+  const [formError, setFormError] = useState<string | null>(null)
 
   if (!loading && user) return <Navigate to="/dashboard" replace />
 
   const handleEmail = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!email) {
-      toast('Enter an email address', 'error')
+    setFormError(null)
+    if (!email.trim()) {
+      setFormError('Enter your email address')
+      return
+    }
+    if (!password) {
+      setFormError('Enter your password')
       return
     }
     setSubmitting(true)
     try {
-      await signIn(email, password || 'demo')
+      await signIn(email.trim(), password)
       toast('Signed in successfully', 'success')
       navigate('/dashboard')
-    } catch {
-      toast('Sign in failed', 'error')
+    } catch (err: any) {
+      const msg = err?.message || 'Sign in failed'
+      setFormError(msg)
+      toast(msg, 'error')
     } finally {
       setSubmitting(false)
     }
   }
 
   const handleGoogle = async () => {
+    setFormError(null)
     setSubmitting(true)
     try {
       await signInWithGoogle()
-      toast('Signed in with Google', 'success')
-      navigate('/dashboard')
-    } catch {
-      toast('Google sign-in failed', 'error')
-    } finally {
+    } catch (err: any) {
+      const msg = err?.message || 'Google sign-in failed'
+      setFormError(msg)
+      toast(msg, 'error')
       setSubmitting(false)
     }
   }
 
-  const quickLogin = async (role: 'lecturer' | 'student') => {
-    setSubmitting(true)
-    const demoEmail =
-      role === 'lecturer' ? 'adeola.okonkwo@unilag.edu.ng' : 'chioma.eze@student.unilag.edu.ng'
-    await signIn(demoEmail, 'demo')
-    toast(`Signed in as demo ${role}`, 'success')
+  const quickDemo = (role: 'lecturer' | 'student') => {
+    if (!demoMode) return
+    switchDemoRole(role)
+    toast(`Demo ${role} session`, 'success')
     navigate('/dashboard')
-    setSubmitting(false)
   }
 
   return (
     <div className="min-h-screen flex">
-      {/* Brand panel */}
       <div className="hidden lg:flex lg:w-1/2 bg-gradient-to-br from-brand-700 via-brand-600 to-indigo-800 p-12 flex-col justify-between text-white">
         <div className="flex items-center gap-3">
           <div className="h-10 w-10 rounded-xl bg-white/20 flex items-center justify-center">
@@ -75,13 +79,12 @@ export function LoginPage() {
             Live teaching.<br />Synchronized code.<br />Real practical learning.
           </h1>
           <p className="text-brand-100 text-lg max-w-md">
-            Share your screen and source code with students in real time — whether they are on laptops or phones.
+            Sign in with your existing LENORY account to join practical classrooms.
           </p>
         </div>
-        <p className="text-sm text-brand-200">Part of the LENORY education platform</p>
+        <p className="text-sm text-brand-200">Same identity as LENORY AI — one account</p>
       </div>
 
-      {/* Form */}
       <div className="flex-1 flex items-center justify-center p-6 sm:p-12">
         <div className="w-full max-w-md space-y-8">
           <div className="text-center lg:text-left">
@@ -97,12 +100,13 @@ export function LoginPage() {
 
           <form onSubmit={handleEmail} className="space-y-4">
             <Input
-              label="Email or LENORY ID"
-              type="text"
+              label="Email"
+              type="email"
               placeholder="you@university.edu.ng"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               autoComplete="email"
+              required
             />
             <Input
               label="Password"
@@ -111,8 +115,13 @@ export function LoginPage() {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               autoComplete="current-password"
-              hint="Demo mode: any password works"
+              required
             />
+            {formError && (
+              <p className="text-sm text-red-600 dark:text-red-400" role="alert">
+                {formError}
+              </p>
+            )}
             <Button type="submit" className="w-full" size="lg" loading={submitting}>
               <Mail className="h-4 w-4" />
               Sign in with Email
@@ -128,25 +137,36 @@ export function LoginPage() {
             </div>
           </div>
 
-          <Button variant="outline" className="w-full" size="lg" onClick={handleGoogle} loading={submitting}>
+          <Button
+            variant="outline"
+            className="w-full"
+            size="lg"
+            onClick={handleGoogle}
+            loading={submitting}
+            type="button"
+          >
             <Chrome className="h-4 w-4" />
             Continue with Google
           </Button>
 
-          <div className="pt-4 border-t border-slate-200 dark:border-slate-800">
-            <p className="text-xs text-slate-500 mb-3 text-center">Quick demo access</p>
-            <div className="grid grid-cols-2 gap-3">
-              <Button variant="secondary" onClick={() => quickLogin('lecturer')} disabled={submitting}>
-                Demo Lecturer
-              </Button>
-              <Button variant="secondary" onClick={() => quickLogin('student')} disabled={submitting}>
-                Demo Student
-              </Button>
+          {demoMode && (
+            <div className="pt-4 border-t border-slate-200 dark:border-slate-800">
+              <p className="text-xs text-amber-600 mb-3 text-center font-medium">
+                Demo mode enabled (development only)
+              </p>
+              <div className="grid grid-cols-2 gap-3">
+                <Button variant="secondary" type="button" onClick={() => quickDemo('lecturer')} disabled={submitting}>
+                  Demo Lecturer
+                </Button>
+                <Button variant="secondary" type="button" onClick={() => quickDemo('student')} disabled={submitting}>
+                  Demo Student
+                </Button>
+              </div>
             </div>
-          </div>
+          )}
 
           <p className="text-center text-xs text-slate-400">
-            Authentication will use the shared LENORY Supabase project.
+            Authentication uses the shared LENORY Supabase project.
           </p>
         </div>
       </div>

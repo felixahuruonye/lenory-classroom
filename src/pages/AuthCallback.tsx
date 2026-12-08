@@ -1,26 +1,45 @@
-import React, { useEffect } from 'react'
+import React, { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { PageLoader } from '../components/ui/Spinner'
-import { useAuth } from '../contexts/AuthContext'
+import { supabase } from '../lib/supabase'
+import { authService } from '../services/auth'
 
-/**
- * OAuth callback route.
- * In production this will exchange the Supabase Auth code/token.
- * Mock: redirect to dashboard if already signed in, else login.
- */
 export function AuthCallbackPage() {
-  const { user, loading } = useAuth()
   const navigate = useNavigate()
+  const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    if (loading) return
-    navigate(user ? '/dashboard' : '/login', { replace: true })
-  }, [user, loading, navigate])
+    let cancelled = false
+
+    async function finish() {
+      try {
+        const { data, error: sessionError } = await supabase.auth.getSession()
+        if (sessionError) throw new Error(sessionError.message)
+        if (!data.session) {
+          await new Promise((r) => setTimeout(r, 400))
+          const again = await supabase.auth.getSession()
+          if (!again.data.session) throw new Error('No session after OAuth callback')
+        }
+        await authService.fetchProfile()
+        if (!cancelled) navigate('/dashboard', { replace: true })
+      } catch (e: any) {
+        if (!cancelled) {
+          setError(e?.message || 'Authentication failed')
+          setTimeout(() => navigate('/login', { replace: true }), 2500)
+        }
+      }
+    }
+
+    finish()
+    return () => {
+      cancelled = true
+    }
+  }, [navigate])
 
   return (
-    <div className="min-h-screen flex flex-col items-center justify-center gap-3">
+    <div className="min-h-screen flex flex-col items-center justify-center gap-3 px-4">
       <PageLoader />
-      <p className="text-sm text-slate-500">Completing sign-in...</p>
+      <p className="text-sm text-slate-500">{error ? error : 'Completing sign-in...'}</p>
     </div>
   )
 }

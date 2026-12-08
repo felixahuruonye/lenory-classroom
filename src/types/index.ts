@@ -1,13 +1,40 @@
-export type UserRole = 'lecturer' | 'student' | 'admin'
+/**
+ * Platform identity comes from LENORY (Supabase + GET /api/auth/user).
+ * Classroom authority must come from ownership/membership (Stage 2B+),
+ * not from User.platformRole alone.
+ */
 
+export type PlatformRole = 'student' | 'lecturer' | 'admin' | 'teacher' | string
+
+/** Global LENORY account — not proof of classroom lecturer rights */
 export interface User {
   id: string
   email: string
   fullName: string
-  lenoryId: string
-  avatarUrl?: string
-  role: UserRole
+  firstName?: string | null
+  lastName?: string | null
+  lenoryId?: string | null
+  avatarUrl?: string | null
+  profileImageUrl?: string | null
+  /** Platform-level role from LENORY profile; do not use as classroom permission */
+  platformRole?: PlatformRole
+  subscriptionTier?: string
   institution?: string
+  /**
+   * @deprecated Demo/UI only. Prefer platformRole + membership.
+   * Never use as server-side authorization proof.
+   */
+  role?: 'lecturer' | 'student' | 'admin'
+}
+
+export type ClassroomMemberRole = 'owner' | 'co-lecturer' | 'student'
+
+export interface ClassroomPermissions {
+  canManageClassroom: boolean
+  canInvite: boolean
+  canStartSession: boolean
+  canPublishCode: boolean
+  canShareScreen: boolean
 }
 
 export interface Classroom {
@@ -48,7 +75,7 @@ export interface ClassroomMember {
   lenoryId: string
   status: 'active' | 'removed'
   joinedAt: string
-  role: 'student' | 'co-lecturer'
+  role: ClassroomMemberRole
 }
 
 export type SessionStatus = 'scheduled' | 'live' | 'paused' | 'ended'
@@ -88,7 +115,7 @@ export interface ChatMessage {
   sessionId: string
   userId: string
   userName: string
-  role: UserRole
+  role: string
   content: string
   timestamp: string
   isAnnouncement?: boolean
@@ -129,4 +156,28 @@ export interface ActivityItem {
   timestamp: string
   classroomId?: string
   classroomName?: string
+}
+
+/** Map GET /api/auth/user JSON into Classroom User */
+export function mapLenoryProfile(data: any): User {
+  const first = data.firstName || data.first_name || ''
+  const last = data.lastName || data.last_name || ''
+  const full =
+    [first, last].filter(Boolean).join(' ') ||
+    data.fullName ||
+    data.email ||
+    'User'
+  return {
+    id: data.id,
+    email: data.email || '',
+    fullName: full,
+    firstName: first || null,
+    lastName: last || null,
+    lenoryId: data.lenoryId || data.lenory_id || null,
+    avatarUrl: data.profileImageUrl || data.profile_image_url || data.avatarUrl || null,
+    profileImageUrl: data.profileImageUrl || data.profile_image_url || null,
+    platformRole: data.role || 'student',
+    subscriptionTier: data.subscriptionTier || data.subscription_tier || 'free',
+    role: data.role === 'admin' ? 'admin' : data.role === 'lecturer' || data.role === 'teacher' ? 'lecturer' : 'student',
+  }
 }
