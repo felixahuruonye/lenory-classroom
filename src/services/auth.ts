@@ -5,7 +5,7 @@
  */
 import type { User } from '../types'
 import { mapLenoryProfile } from '../types'
-import { supabase, isDemoModeEnabled } from '../lib/supabase'
+import { supabase, hasSupabaseConfig, isDemoModeEnabled } from '../lib/supabase'
 import { api, ApiError } from '../lib/apiClient'
 import { DEMO_LECTURER, DEMO_STUDENTS } from '../data/mock'
 
@@ -52,6 +52,7 @@ class SupabaseAuthService implements AuthService {
   }
 
   async getSessionAccessToken(): Promise<string | null> {
+    if (!hasSupabaseConfig) return null
     const { data } = await supabase.auth.getSession()
     return data.session?.access_token ?? null
   }
@@ -65,12 +66,25 @@ class SupabaseAuthService implements AuthService {
         /* ignore */
       }
     }
+    if (!hasSupabaseConfig) return null
     const { data } = await supabase.auth.getSession()
     if (!data.session?.user) return null
     return loadProfileFromApi()
   }
 
   async signInWithEmail(email: string, password: string): Promise<User> {
+    if (!hasSupabaseConfig) {
+      if (!isDemoModeEnabled()) {
+        throw new Error('Supabase authentication is not configured')
+      }
+      const normalized = email.trim().toLowerCase()
+      const user =
+        normalized.includes('adeola') || normalized.includes('lecturer')
+          ? DEMO_LECTURER
+          : DEMO_STUDENTS.find((s) => s.email.toLowerCase() === normalized) || DEMO_STUDENTS[0]
+      localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(user))
+      return user
+    }
     const { data, error } = await supabase.auth.signInWithPassword({
       email: email.trim(),
       password,
@@ -93,6 +107,9 @@ class SupabaseAuthService implements AuthService {
   }
 
   async signInWithGoogle(): Promise<void> {
+    if (!hasSupabaseConfig) {
+      throw new Error('Google sign-in requires Supabase configuration. Use Demo Lecturer or Demo Student below.')
+    }
     const { error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
       options: {
@@ -108,7 +125,9 @@ class SupabaseAuthService implements AuthService {
     if (isDemoModeEnabled()) {
       localStorage.removeItem(DEMO_STORAGE_KEY)
     }
-    await supabase.auth.signOut()
+    if (hasSupabaseConfig) {
+      await supabase.auth.signOut()
+    }
   }
 
   switchDemoRole(role: 'lecturer' | 'student', studentIndex = 0): User {
