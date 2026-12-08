@@ -120,7 +120,7 @@ export function LiveClassroomPage() {
       sessionId,
       userId: user.id,
       userName: user.fullName,
-      role: user.role,
+      role: user.role || user.platformRole || 'student',
       content: chatInput.trim(),
     })
     setMessages((m) => [...m, msg])
