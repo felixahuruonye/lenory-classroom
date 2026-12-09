@@ -19,7 +19,15 @@ export class ApiError extends Error {
   }
 }
 
+function isAiStudioHost(): boolean {
+  if (typeof window === 'undefined') return false
+  return window.location.hostname.endsWith('.run.app')
+}
+
 function getBaseUrl(): string {
+  if (isAiStudioHost()) {
+    return ''
+  }
   const base = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '')
   return base
 }
@@ -37,13 +45,35 @@ export type RequestOptions = {
   signal?: AbortSignal
 }
 
+async function fetchWithRetry(
+  url: string,
+  init: RequestInit,
+  canRetry: boolean
+): Promise<Response> {
+  try {
+    const res = await fetch(url, init)
+    if (canRetry && (res.status === 502 || res.status === 503 || res.status === 504)) {
+      await new Promise((r) => setTimeout(r, 1500))
+      return fetch(url, init)
+    }
+    return res
+  } catch (err) {
+    if (canRetry) {
+      await new Promise((r) => setTimeout(r, 1500))
+      return fetch(url, init)
+    }
+    throw err
+  }
+}
+
 export async function apiRequest<T = unknown>(
   path: string,
   options: RequestOptions = {}
 ): Promise<T> {
   const { method = 'GET', body, auth = true, headers = {}, signal } = options
+  const useProxy = isAiStudioHost()
   const base = getBaseUrl()
-  if (!base) {
+  if (!useProxy && !base) {
     throw new ApiError('Backend API URL (VITE_API_BASE_URL) is not configured', 0)
   }
   const normalizedPath = path.startsWith('/') ? path : `/${path}`
@@ -68,12 +98,16 @@ export async function apiRequest<T = unknown>(
 
   let response: Response
   try {
-    response = await fetch(url, {
-      method,
-      headers: reqHeaders,
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal,
-    })
+    response = await fetchWithRetry(
+      url,
+      {
+        method,
+        headers: reqHeaders,
+        body: body !== undefined ? JSON.stringify(body) : undefined,
+        signal,
+      },
+      method.toUpperCase() === 'GET' && !signal?.aborted
+    )
   } catch (err: any) {
     throw new ApiError(err?.message || 'Network error', 0)
   }
@@ -85,6 +119,7 @@ export async function apiRequest<T = unknown>(
   if (!response.ok) {
     const message =
       (payload && typeof payload === 'object' && (payload as any).message) ||
+      (payload && typeof payload === 'object' && (payload as any).error) ||
       (typeof payload === 'string' && !contentType.includes('text/html') && payload) ||
       defaultMessage(response.status)
     throw new ApiError(String(message), response.status, payload)

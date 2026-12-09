@@ -1,7 +1,7 @@
 /**
  * Classroom API service layer.
- * Uses central apiClient (attaches Supabase Bearer token to VITE_API_BASE_URL).
- * No mock data fallback — errors propagate to the UI.
+ * Uses central apiClient (attaches Supabase Bearer token to VITE_API_BASE_URL or Vite /api proxy).
+ * Normalizes backend JSON responses cleanly with no mock data fallback.
  */
 
 import type {
@@ -20,13 +20,141 @@ import type {
 } from '../types'
 import { api } from '../lib/apiClient'
 
+function normalizeClassroom(raw: any): Classroom {
+  return {
+    id: raw.id,
+    name: raw.name,
+    subject: raw.subject,
+    courseCode: raw.courseCode ?? raw.course_code ?? undefined,
+    description: raw.description ?? '',
+    institution: raw.institution ?? undefined,
+    imageUrl: raw.imageUrl ?? raw.image_url ?? undefined,
+    visibility: raw.visibility || 'invite-only',
+    lecturerId: raw.lecturerId ?? raw.lecturer_id ?? '',
+    lecturerName: raw.lecturerName ?? raw.lecturer_name ?? 'Lecturer',
+    studentCount: Number(raw.studentCount ?? raw.memberCount ?? 0),
+    status: raw.status || 'active',
+    createdAt: raw.createdAt ?? raw.created_at ?? new Date().toISOString(),
+    nextSessionAt: raw.nextSessionAt ?? raw.next_session_at ?? undefined,
+  }
+}
+
+function normalizeMember(raw: any): ClassroomMember {
+  return {
+    id: raw.id,
+    userId: raw.userId ?? raw.user_id ?? '',
+    fullName: raw.fullName ?? raw.name ?? raw.email ?? 'Member',
+    email: raw.email ?? '',
+    lenoryId: raw.lenoryId ?? raw.lenory_id ?? '—',
+    status: raw.status || 'active',
+    joinedAt: raw.joinedAt ?? raw.joined_at ?? new Date().toISOString(),
+    role: (raw.role || 'student') as ClassroomMemberRole,
+  }
+}
+
+function normalizeSession(raw: any): PracticalSession {
+  return {
+    id: raw.id,
+    classroomId: raw.classroomId ?? raw.classroom_id ?? '',
+    classroomName: raw.classroomName ?? '',
+    title: raw.title ?? '',
+    subject: raw.subject ?? '',
+    scheduledAt: raw.scheduledAt ?? raw.scheduled_at ?? new Date().toISOString(),
+    startedAt: raw.startedAt ?? raw.started_at ?? undefined,
+    endedAt: raw.endedAt ?? raw.ended_at ?? undefined,
+    status: raw.status || 'scheduled',
+    studentCount: Number(raw.studentCount ?? 0),
+    recordingEnabled: Boolean(raw.recordingEnabled ?? raw.recording_enabled),
+    bridgeConnected: Boolean(raw.bridgeConnected),
+  }
+}
+
+function normalizeInvitation(raw: any): Invitation {
+  return {
+    id: raw.id,
+    classroomId: raw.classroomId ?? raw.classroom_id ?? '',
+    classroomName: raw.classroomName ?? 'Classroom',
+    subject: raw.subject ?? '',
+    lecturerName: raw.lecturerName ?? 'Lecturer',
+    invitedEmail: raw.invitedEmail ?? raw.invited_email ?? undefined,
+    invitedLenoryId: raw.invitedLenoryId ?? raw.invited_lenory_id ?? undefined,
+    status: raw.status || 'pending',
+    createdAt: raw.createdAt ?? raw.created_at ?? new Date().toISOString(),
+    expiresAt: raw.expiresAt ?? raw.expires_at ?? new Date().toISOString(),
+  }
+}
+
+function normalizeFile(raw: any): ClassroomFile {
+  return {
+    id: raw.id,
+    classroomId: raw.classroomId ?? raw.classroom_id ?? '',
+    name: raw.name ?? 'Untitled file',
+    size: Number(raw.size ?? raw.fileSize ?? raw.file_size ?? 0),
+    type: raw.type ?? raw.fileType ?? raw.file_type ?? 'file',
+    uploadedBy: raw.uploadedBy ?? raw.uploaded_by ?? 'Lecturer',
+    uploadedAt: raw.uploadedAt ?? raw.createdAt ?? raw.created_at ?? new Date().toISOString(),
+    url: raw.url ?? raw.fileUrl ?? raw.file_url ?? undefined,
+  }
+}
+
+function normalizeActivity(raw: any): ActivityItem {
+  return {
+    id: raw.id,
+    type: raw.type || 'join',
+    message: raw.message ?? '',
+    timestamp: raw.timestamp ?? raw.createdAt ?? raw.created_at ?? new Date().toISOString(),
+    classroomId: raw.classroomId ?? raw.classroom_id ?? undefined,
+    classroomName: raw.classroomName ?? undefined,
+  }
+}
+
+function normalizeChatMessage(raw: any): ChatMessage {
+  return {
+    id: raw.id,
+    sessionId: raw.sessionId ?? raw.session_id ?? '',
+    userId: raw.userId ?? raw.user_id ?? '',
+    userName: raw.userName ?? raw.user_name ?? 'Member',
+    role: raw.role || 'student',
+    content: raw.content ?? '',
+    timestamp: raw.timestamp ?? raw.createdAt ?? raw.created_at ?? new Date().toISOString(),
+    isAnnouncement: Boolean(raw.isAnnouncement ?? raw.is_announcement),
+  }
+}
+
+function normalizeCodeFile(raw: any): CodeFile {
+  return {
+    path: raw.path ?? raw.name ?? 'Main.java',
+    name: raw.name ?? raw.path ?? 'Main.java',
+    language: raw.language || 'plaintext',
+    content: raw.content ?? '',
+    isPublished: Boolean(raw.isPublished ?? raw.is_published),
+  }
+}
+
 export const classroomService = {
   async getMyClassrooms(_userId?: string): Promise<Classroom[]> {
-    return api.get<Classroom[]>('/api/classroom')
+    const rows = await api.get<any[]>('/api/classroom')
+    return (Array.isArray(rows) ? rows : []).map(normalizeClassroom)
   },
 
   async getClassroom(id: string): Promise<Classroom | null> {
-    return api.get<Classroom | null>(`/api/classroom/${encodeURIComponent(id)}`)
+    const raw = await api.get<any>(`/api/classroom/${encodeURIComponent(id)}`)
+    return raw ? normalizeClassroom(raw) : null
+  },
+
+  async updateClassroom(
+    id: string,
+    updates: {
+      name?: string
+      subject?: string
+      courseCode?: string | null
+      description?: string
+      institution?: string | null
+      visibility?: Classroom['visibility']
+    }
+  ): Promise<Classroom> {
+    const raw = await api.patch<any>(`/api/classroom/${encodeURIComponent(id)}`, updates)
+    return normalizeClassroom(raw)
   },
 
   async getMembership(
@@ -49,14 +177,16 @@ export const classroomService = {
     institution?: string
     visibility: Classroom['visibility']
   }): Promise<Classroom> {
-    return api.post<Classroom>('/api/classroom', data)
+    const raw = await api.post<any>('/api/classroom', data)
+    return normalizeClassroom(raw)
   },
 
   async getInvitations(_userId?: string, classroomId?: string): Promise<Invitation[]> {
     const path = classroomId
       ? `/api/classroom/${encodeURIComponent(classroomId)}/invitations`
       : '/api/classroom/invitations'
-    return api.get<Invitation[]>(path)
+    const rows = await api.get<any[]>(path)
+    return (Array.isArray(rows) ? rows : []).map(normalizeInvitation)
   },
 
   async createInvitation(data: {
@@ -64,25 +194,28 @@ export const classroomService = {
     email?: string
     lenoryId?: string
   }): Promise<Invitation> {
-    return api.post<Invitation>(
+    const raw = await api.post<any>(
       `/api/classroom/${encodeURIComponent(data.classroomId)}/invitations`,
       {
         email: data.email,
         lenoryId: data.lenoryId,
       }
     )
+    return normalizeInvitation(raw)
   },
 
   async acceptInvitation(id: string): Promise<Invitation> {
-    return api.post<Invitation>(`/api/classroom/invitations/${encodeURIComponent(id)}/accept`)
+    const raw = await api.post<any>(`/api/classroom/invitations/${encodeURIComponent(id)}/accept`)
+    return normalizeInvitation(raw)
   },
 
   async declineInvitation(id: string): Promise<void> {
-    return api.post<void>(`/api/classroom/invitations/${encodeURIComponent(id)}/decline`)
+    await api.post<void>(`/api/classroom/invitations/${encodeURIComponent(id)}/decline`)
   },
 
   async getMembers(classroomId: string): Promise<ClassroomMember[]> {
-    return api.get<ClassroomMember[]>(`/api/classroom/${encodeURIComponent(classroomId)}/members`)
+    const rows = await api.get<any[]>(`/api/classroom/${encodeURIComponent(classroomId)}/members`)
+    return (Array.isArray(rows) ? rows : []).map(normalizeMember)
   },
 
   async removeMember(classroomId: string, memberId: string): Promise<void> {
@@ -95,11 +228,13 @@ export const classroomService = {
     const path = classroomId
       ? `/api/classroom/${encodeURIComponent(classroomId)}/sessions`
       : '/api/classroom/sessions'
-    return api.get<PracticalSession[]>(path)
+    const rows = await api.get<any[]>(path)
+    return (Array.isArray(rows) ? rows : []).map(normalizeSession)
   },
 
   async getSession(id: string): Promise<PracticalSession | null> {
-    return api.get<PracticalSession | null>(`/api/classroom/sessions/${encodeURIComponent(id)}`)
+    const raw = await api.get<any>(`/api/classroom/sessions/${encodeURIComponent(id)}`)
+    return raw ? normalizeSession(raw) : null
   },
 
   async scheduleSession(data: {
@@ -108,34 +243,68 @@ export const classroomService = {
     subject: string
     scheduledAt: string
   }): Promise<PracticalSession> {
-    return api.post<PracticalSession>(
+    const raw = await api.post<any>(
       `/api/classroom/${encodeURIComponent(data.classroomId)}/sessions`,
       data
     )
+    return normalizeSession(raw)
   },
 
   async startSession(id: string): Promise<PracticalSession> {
-    return api.post<PracticalSession>(`/api/classroom/sessions/${encodeURIComponent(id)}/start`)
+    const raw = await api.post<any>(`/api/classroom/sessions/${encodeURIComponent(id)}/start`)
+    return normalizeSession(raw)
   },
 
   async endSession(id: string): Promise<PracticalSession> {
-    return api.post<PracticalSession>(`/api/classroom/sessions/${encodeURIComponent(id)}/end`)
+    const raw = await api.post<any>(`/api/classroom/sessions/${encodeURIComponent(id)}/end`)
+    return normalizeSession(raw)
   },
 
   async pauseSession(id: string): Promise<PracticalSession> {
-    return api.post<PracticalSession>(`/api/classroom/sessions/${encodeURIComponent(id)}/pause`)
+    const raw = await api.post<any>(`/api/classroom/sessions/${encodeURIComponent(id)}/pause`)
+    return normalizeSession(raw)
   },
 
   async getFiles(classroomId: string): Promise<ClassroomFile[]> {
-    return api.get<ClassroomFile[]>(`/api/classroom/${encodeURIComponent(classroomId)}/files`)
+    const rows = await api.get<any[]>(`/api/classroom/${encodeURIComponent(classroomId)}/files`)
+    return (Array.isArray(rows) ? rows : []).map(normalizeFile)
   },
 
   async getActivities(): Promise<ActivityItem[]> {
-    return api.get<ActivityItem[]>('/api/classroom/activities')
+    const rows = await api.get<any[]>('/api/classroom/activities')
+    return (Array.isArray(rows) ? rows : []).map(normalizeActivity)
+  },
+
+  async getSessionCodeState(
+    sessionId: string
+  ): Promise<{ files: CodeFile[]; currentFile: string | null }> {
+    const payload = await api.get<any>(
+      `/api/classroom/sessions/${encodeURIComponent(sessionId)}/code`
+    )
+    if (Array.isArray(payload)) {
+      return { files: payload.map(normalizeCodeFile), currentFile: payload[0]?.path ?? null }
+    }
+    const files = Array.isArray(payload?.files) ? payload.files.map(normalizeCodeFile) : []
+    return {
+      files,
+      currentFile: payload?.currentFile ?? null,
+    }
   },
 
   async getCodeFiles(sessionId: string): Promise<CodeFile[]> {
-    return api.get<CodeFile[]>(`/api/classroom/sessions/${encodeURIComponent(sessionId)}/code`)
+    const { files } = await this.getSessionCodeState(sessionId)
+    return files
+  },
+
+  async saveCodeFile(
+    sessionId: string,
+    file: { path: string; name: string; language?: string; content: string; isPublished?: boolean }
+  ): Promise<CodeFile> {
+    const raw = await api.post<any>(
+      `/api/classroom/sessions/${encodeURIComponent(sessionId)}/code`,
+      file
+    )
+    return normalizeCodeFile(raw)
   },
 
   async setCurrentCodeFile(sessionId: string, path: string): Promise<void> {
@@ -144,28 +313,36 @@ export const classroomService = {
     })
   },
 
-  async publishFile(sessionId: string, path: string, published: boolean): Promise<void> {
-    await api.post(`/api/classroom/sessions/${encodeURIComponent(sessionId)}/code`, {
-      path,
+  async publishFile(sessionId: string, file: CodeFile, published: boolean): Promise<CodeFile> {
+    return this.saveCodeFile(sessionId, {
+      path: file.path,
+      name: file.name,
+      language: file.language,
+      content: file.content,
       isPublished: published,
     })
   },
 
   async getChat(sessionId: string): Promise<ChatMessage[]> {
-    return api.get<ChatMessage[]>(`/api/classroom/sessions/${encodeURIComponent(sessionId)}/chat`)
+    const rows = await api.get<any[]>(
+      `/api/classroom/sessions/${encodeURIComponent(sessionId)}/chat`
+    )
+    return (Array.isArray(rows) ? rows : []).map(normalizeChatMessage)
   },
 
   async sendChatMessage(msg: { sessionId: string; content: string }): Promise<ChatMessage> {
-    return api.post<ChatMessage>(
+    const raw = await api.post<any>(
       `/api/classroom/sessions/${encodeURIComponent(msg.sessionId)}/chat`,
       { content: msg.content }
     )
+    return normalizeChatMessage(raw)
   },
 
   async getAttendance(sessionId: string): Promise<AttendanceRecord[]> {
-    return api.get<AttendanceRecord[]>(
+    const rows = await api.get<any[]>(
       `/api/classroom/sessions/${encodeURIComponent(sessionId)}/attendance`
     )
+    return Array.isArray(rows) ? rows : []
   },
 
   async getBridgeStatus(sessionId: string): Promise<BridgeStatus> {

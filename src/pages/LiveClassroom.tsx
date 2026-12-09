@@ -30,9 +30,11 @@ import {
 import { useAuth } from '../contexts/AuthContext'
 import { classroomService } from '../services/classroom'
 import { aiService, type AIMessage } from '../services/ai'
-import type { PracticalSession, CodeFile, ChatMessage, BridgeStatus } from '../types'
+import type { PracticalSession, CodeFile, ChatMessage, BridgeStatus, AttendanceRecord } from '../types'
 import { Button } from '../components/ui/Button'
 import { Badge } from '../components/ui/Badge'
+import { Input, Textarea } from '../components/ui/Input'
+import { Modal } from '../components/ui/Modal'
 import { cn, formatTime } from '../lib/utils'
 import { useToast } from '../components/ui/Toast'
 
@@ -52,8 +54,9 @@ export function LiveClassroomPage() {
   const [files, setFiles] = useState<CodeFile[]>([])
   const [currentFile, setCurrentFile] = useState<CodeFile | null>(null)
   const [messages, setMessages] = useState<ChatMessage[]>([])
+  const [attendance, setAttendance] = useState<AttendanceRecord[]>([])
   const [bridge, setBridge] = useState<BridgeStatus>({ connected: false })
-  const [screenSharing, setScreenSharing] = useState(false)
+  const [screenSharing] = useState(false)
   const [viewMode, setViewMode] = useState<ViewMode>('split')
   const [mobileTab, setMobileTab] = useState<MobileTab>('code')
   const [followLecturer, setFollowLecturer] = useState(true)
@@ -66,6 +69,10 @@ export function LiveClassroomPage() {
   const [fontSize, setFontSize] = useState(13)
   const [participantsOpen, setParticipantsOpen] = useState(true)
   const [duration, setDuration] = useState(0)
+  const [fileModalOpen, setFileModalOpen] = useState(false)
+  const [draftFileName, setDraftFileName] = useState('')
+  const [draftFileContent, setDraftFileContent] = useState('')
+  const [savingFile, setSavingFile] = useState(false)
   const chatEndRef = useRef<HTMLDivElement>(null)
 
   const isLecturer = memberRole === 'owner' || memberRole === 'co-lecturer'
@@ -75,21 +82,27 @@ export function LiveClassroomPage() {
     let mounted = true
     async function load() {
       try {
-        const [s, membership, f, msg, b] = await Promise.all([
+        const [s, membership, codeState, msg, b] = await Promise.all([
           classroomService.getSession(sessionId),
           id ? classroomService.getMembership(id).catch(() => null) : Promise.resolve(null),
-          classroomService.getCodeFiles(sessionId).catch(() => [] as CodeFile[]),
+          classroomService.getSessionCodeState(sessionId).catch(() => ({ files: [] as CodeFile[], currentFile: null })),
           classroomService.getChat(sessionId).catch(() => [] as ChatMessage[]),
           classroomService.getBridgeStatus(sessionId).catch(() => ({ connected: false })),
         ])
         if (!mounted) return
         setSession(s)
         setMemberRole(membership?.role ?? null)
-        setFiles(f)
-        setCurrentFile(f[0] ?? null)
+        setFiles(codeState.files)
+        const active =
+          (codeState.currentFile && codeState.files.find((x) => x.path === codeState.currentFile)) ||
+          codeState.files[0] ||
+          null
+        setCurrentFile(active)
         setMessages(msg)
         setBridge(b)
-        classroomService.joinSession(sessionId).catch(() => {})
+        await classroomService.joinSession(sessionId).catch(() => {})
+        const att = await classroomService.getAttendance(sessionId).catch(() => [] as AttendanceRecord[])
+        if (mounted) setAttendance(att)
       } catch (err: any) {
         if (mounted) toast(err?.message || 'Unable to load live session', 'error')
       }
@@ -99,6 +112,47 @@ export function LiveClassroomPage() {
       mounted = false
     }
   }, [id, sessionId, toast])
+
+  useEffect(() => {
+    if (!sessionId) return
+    let active = true
+    const iv = setInterval(async () => {
+      try {
+        const [s, codeState, msg, att] = await Promise.all([
+          classroomService.getSession(sessionId).catch(() => null),
+          classroomService.getSessionCodeState(sessionId).catch(() => null),
+          classroomService.getChat(sessionId).catch(() => null),
+          classroomService.getAttendance(sessionId).catch(() => null),
+        ])
+        if (!active) return
+        if (s) setSession(s)
+        if (msg) setMessages(msg)
+        if (att) setAttendance(att)
+        if (codeState) {
+          setFiles(codeState.files)
+          setCurrentFile((prev) => {
+            if (!isLecturer && followLecturer && codeState.currentFile) {
+              return codeState.files.find((x) => x.path === codeState.currentFile) || prev
+            }
+            if (prev) {
+              return codeState.files.find((x) => x.path === prev.path) || codeState.files[0] || null
+            }
+            return (
+              (codeState.currentFile && codeState.files.find((x) => x.path === codeState.currentFile)) ||
+              codeState.files[0] ||
+              null
+            )
+          })
+        }
+      } catch {
+        // Ignore transient polling failures
+      }
+    }, 4500)
+    return () => {
+      active = false
+      clearInterval(iv)
+    }
+  }, [sessionId, isLecturer, followLecturer])
 
   useEffect(() => {
     if (!session?.startedAt) return
@@ -195,6 +249,50 @@ export function LiveClassroomPage() {
       navigate(`/classrooms/${id}`)
     } catch (err: any) {
       toast(err?.message || 'Failed to end session', 'error')
+    }
+  }
+
+  const handleSaveCodeFile = async () => {
+    if (!sessionId || !draftFileName.trim()) {
+      toast('Enter a file name (e.g. Main.java)', 'error')
+      return
+    }
+    const cleanPath = draftFileName.trim().replace(/^\/+/, '')
+    const name = cleanPath.split('/').pop() || cleanPath
+    const ext = name.split('.').pop()?.toLowerCase() || ''
+    const langMap: Record<string, string> = {
+      java: 'java',
+      py: 'python',
+      js: 'javascript',
+      ts: 'typescript',
+      tsx: 'typescript',
+      html: 'html',
+      css: 'css',
+      sql: 'sql',
+    }
+    setSavingFile(true)
+    try {
+      const saved = await classroomService.saveCodeFile(sessionId, {
+        path: cleanPath,
+        name,
+        language: langMap[ext] || 'plaintext',
+        content: draftFileContent,
+        isPublished: true,
+      })
+      await classroomService.setCurrentCodeFile(sessionId, saved.path)
+      setFiles((prev) => {
+        const exists = prev.some((x) => x.path === saved.path)
+        return exists ? prev.map((x) => (x.path === saved.path ? saved : x)) : [saved, ...prev]
+      })
+      setCurrentFile(saved)
+      setFileModalOpen(false)
+      setDraftFileName('')
+      setDraftFileContent('')
+      toast(`Saved & published ${saved.name}`, 'success')
+    } catch (err: any) {
+      toast(err?.message || 'Failed to save code file', 'error')
+    } finally {
+      setSavingFile(false)
     }
   }
 
@@ -346,29 +444,45 @@ export function LiveClassroomPage() {
         </div>
       ))}
       {isLecturer && (
-        <div className="px-2 pt-3 border-t border-slate-200 dark:border-slate-700 mt-2">
-          <p className="text-xs text-slate-500 mb-2">Publish to students</p>
-          {files.map((f) => (
-            <label key={f.path} className="flex items-center gap-2 py-1 text-xs cursor-pointer">
-              <input
-                type="checkbox"
-                checked={f.isPublished}
-                onChange={async (e) => {
-                  const checked = e.target.checked
-                  try {
-                    await classroomService.publishFile(sessionId, f.path, checked)
-                    setFiles((prev) =>
-                      prev.map((x) => (x.path === f.path ? { ...x, isPublished: checked } : x))
-                    )
-                  } catch (err: any) {
-                    toast(err?.message || 'Unable to update file visibility', 'error')
-                  }
-                }}
-                className="rounded"
-              />
-              {f.name}
-            </label>
-          ))}
+        <div className="px-2 pt-3 border-t border-slate-200 dark:border-slate-700 mt-2 space-y-2">
+          <Button
+            size="sm"
+            variant="outline"
+            className="w-full text-xs"
+            onClick={() => {
+              setDraftFileName(currentFile?.path || 'Main.java')
+              setDraftFileContent(currentFile?.content || '')
+              setFileModalOpen(true)
+            }}
+          >
+            + Add / Edit File
+          </Button>
+          {files.length > 0 && (
+            <div>
+              <p className="text-xs text-slate-500 mb-2">Publish to students</p>
+              {files.map((f) => (
+                <label key={f.path} className="flex items-center gap-2 py-1 text-xs cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={f.isPublished}
+                    onChange={async (e) => {
+                      const checked = e.target.checked
+                      try {
+                        const updated = await classroomService.publishFile(sessionId, f, checked)
+                        setFiles((prev) =>
+                          prev.map((x) => (x.path === f.path ? updated : x))
+                        )
+                      } catch (err: any) {
+                        toast(err?.message || 'Unable to update file visibility', 'error')
+                      }
+                    }}
+                    className="rounded"
+                  />
+                  {f.name}
+                </label>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -418,7 +532,30 @@ export function LiveClassroomPage() {
 
   const Participants = () => (
     <div className="p-3 space-y-2 text-sm">
-      {user ? (
+      {attendance.length > 0 ? (
+        attendance.map((a) => {
+          const isMe = a.userId === user?.id
+          return (
+            <div
+              key={a.id}
+              className={cn(
+                'flex items-center gap-2 p-2 rounded-lg',
+                isMe ? 'bg-brand-50 dark:bg-brand-900/20' : 'bg-slate-50 dark:bg-slate-800/40'
+              )}
+            >
+              <div className="h-8 w-8 rounded-full bg-brand-600 text-white flex items-center justify-center text-xs font-bold shrink-0">
+                {a.userName?.charAt(0) || 'U'}
+              </div>
+              <div className="min-w-0">
+                <p className="font-medium text-sm truncate">{a.userName}</p>
+                <p className="text-xs text-brand-600 capitalize">
+                  {isMe ? `${isLecturer ? 'Lecturer' : 'Student'} · You` : 'Participant'}
+                </p>
+              </div>
+            </div>
+          )
+        })
+      ) : user ? (
         <div className="flex items-center gap-2 p-2 rounded-lg bg-brand-50 dark:bg-brand-900/20">
           <div className="h-8 w-8 rounded-full bg-brand-600 text-white flex items-center justify-center text-xs font-bold">
             {user.fullName?.charAt(0) || 'U'}
@@ -562,7 +699,7 @@ export function LiveClassroomPage() {
                   participantsOpen && 'border-b-2 border-brand-600 text-brand-600'
                 )}
               >
-                <Users className="h-3.5 w-3.5" /> People ({session?.studentCount ?? 0})
+                <Users className="h-3.5 w-3.5" /> People ({attendance.length || session?.studentCount || 1})
               </button>
             </div>
             <div className="flex-1 overflow-hidden">
@@ -675,6 +812,33 @@ export function LiveClassroomPage() {
           </div>
         </div>
       )}
+
+      {/* Add / Edit live code file modal (lecturer) */}
+      <Modal
+        open={fileModalOpen}
+        onClose={() => setFileModalOpen(false)}
+        title="Add or Update Session File"
+      >
+        <div className="space-y-4">
+          <Input
+            label="File path"
+            placeholder="e.g. src/Main.java"
+            value={draftFileName}
+            onChange={(e) => setDraftFileName(e.target.value)}
+          />
+          <Textarea
+            label="Code"
+            rows={10}
+            className="font-mono text-xs"
+            placeholder="Paste or write code to share with students..."
+            value={draftFileContent}
+            onChange={(e) => setDraftFileContent(e.target.value)}
+          />
+          <Button className="w-full" onClick={handleSaveCodeFile} loading={savingFile}>
+            Save & Publish File
+          </Button>
+        </div>
+      </Modal>
     </div>
   )
 }

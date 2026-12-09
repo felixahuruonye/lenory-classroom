@@ -15,28 +15,37 @@ export interface AuthService {
   signOut(): Promise<void>
 }
 
-async function loadProfileFromApi(): Promise<User | null> {
+function userFromSupabaseAuthUser(authUser: any): User {
+  const meta = authUser?.user_metadata || {}
+  const full = meta.full_name || meta.name || ''
+  const parts = String(full).split(' ')
+  return mapLenoryProfile({
+    id: authUser.id,
+    email: authUser.email,
+    firstName: parts[0] || meta.firstName || '',
+    lastName: parts.slice(1).join(' ') || meta.lastName || '',
+    profileImageUrl: meta.avatar_url || meta.picture || null,
+    role: 'student',
+    subscriptionTier: 'free',
+    lenoryId: meta.lenory_id || null,
+  })
+}
+
+async function loadProfileFromApi(sessionUser?: any): Promise<User | null> {
   try {
     const data = await api.get<any>('/api/auth/user')
     if (data?.id) return mapLenoryProfile(data)
-    return null
+    return sessionUser ? userFromSupabaseAuthUser(sessionUser) : null
   } catch (err) {
-    if (err instanceof ApiError && err.status === 401) return null
-    const { data } = await supabase.auth.getUser()
-    if (!data.user) return null
-    const meta = data.user.user_metadata || {}
-    const full = meta.full_name || meta.name || ''
-    const parts = String(full).split(' ')
-    return mapLenoryProfile({
-      id: data.user.id,
-      email: data.user.email,
-      firstName: parts[0] || meta.firstName || '',
-      lastName: parts.slice(1).join(' ') || meta.lastName || '',
-      profileImageUrl: meta.avatar_url || meta.picture || null,
-      role: 'student',
-      subscriptionTier: 'free',
-      lenoryId: meta.lenory_id || null,
-    })
+    if (err instanceof ApiError && err.status === 401) {
+      // Only treat as signed-out if Supabase itself no longer has a valid user
+      const { data } = await supabase.auth.getUser().catch(() => ({ data: { user: null } }))
+      if (!data?.user) return null
+      return userFromSupabaseAuthUser(data.user)
+    }
+    const { data } = await supabase.auth.getUser().catch(() => ({ data: { user: null } }))
+    if (data?.user) return userFromSupabaseAuthUser(data.user)
+    return sessionUser ? userFromSupabaseAuthUser(sessionUser) : null
   }
 }
 
@@ -51,7 +60,7 @@ class SupabaseAuthService implements AuthService {
     if (!hasSupabaseConfig) return null
     const { data } = await supabase.auth.getSession()
     if (!data.session?.user) return null
-    return loadProfileFromApi()
+    return loadProfileFromApi(data.session.user)
   }
 
   async signInWithEmail(email: string, password: string): Promise<User> {

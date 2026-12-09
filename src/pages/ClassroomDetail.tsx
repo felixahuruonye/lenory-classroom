@@ -61,6 +61,9 @@ export function ClassroomDetailPage() {
   const [inviteLenoryId, setInviteLenoryId] = useState('')
   const [sessionTitle, setSessionTitle] = useState('')
   const [sessionDate, setSessionDate] = useState('')
+  const [editName, setEditName] = useState('')
+  const [editCourseCode, setEditCourseCode] = useState('')
+  const [savingSettings, setSavingSettings] = useState(false)
 
   useEffect(() => {
     if (!id) return
@@ -79,6 +82,8 @@ export function ClassroomDetailPage() {
         ])
         if (!mounted) return
         setClassroom(c)
+        setEditName(c?.name || '')
+        setEditCourseCode(c?.courseCode || '')
         setMemberRole(membership?.role ?? null)
         setMembers(m.filter((x) => x.status === 'active'))
         setSessions(s)
@@ -173,6 +178,26 @@ export function ClassroomDetailPage() {
       toast('Student removed', 'success')
     } catch (err: any) {
       toast(err?.message || 'Failed to remove student', 'error')
+    }
+  }
+
+  const handleSaveSettings = async () => {
+    if (!classroom || !editName.trim()) {
+      toast('Classroom name is required', 'error')
+      return
+    }
+    setSavingSettings(true)
+    try {
+      const updated = await classroomService.updateClassroom(classroom.id, {
+        name: editName.trim(),
+        courseCode: editCourseCode.trim() || null,
+      })
+      setClassroom(updated)
+      toast('Classroom settings saved', 'success')
+    } catch (err: any) {
+      toast(err?.message || 'Failed to save settings', 'error')
+    } finally {
+      setSavingSettings(false)
     }
   }
 
@@ -524,10 +549,22 @@ export function ClassroomDetailPage() {
               <CardTitle>Classroom Settings</CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
-              <Input label="Classroom name" defaultValue={classroom.name} disabled={!isLecturer} />
-              <Input label="Course code" defaultValue={classroom.courseCode || ''} disabled={!isLecturer} />
+              <Input
+                label="Classroom name"
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+                disabled={!isLecturer}
+              />
+              <Input
+                label="Course code"
+                value={editCourseCode}
+                onChange={(e) => setEditCourseCode(e.target.value)}
+                disabled={!isLecturer}
+              />
               {isLecturer && (
-                <Button onClick={() => toast('Settings will persist via API', 'info')}>Save changes</Button>
+                <Button onClick={handleSaveSettings} loading={savingSettings}>
+                  Save changes
+                </Button>
               )}
             </CardContent>
           </Card>
