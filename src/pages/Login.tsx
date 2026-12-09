@@ -1,13 +1,14 @@
 import React, { useState } from 'react'
 import { useNavigate, Navigate } from 'react-router-dom'
-import { GraduationCap, Mail, Chrome } from 'lucide-react'
+import { GraduationCap, Mail, Chrome, AlertTriangle } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
+import { hasSupabaseConfig } from '../lib/supabase'
 import { Button } from '../components/ui/Button'
 import { Input } from '../components/ui/Input'
 import { useToast } from '../components/ui/Toast'
 
 export function LoginPage() {
-  const { user, signIn, signInWithGoogle, loading, demoMode, switchDemoRole } = useAuth()
+  const { user, signIn, signInWithGoogle, loading } = useAuth()
   const navigate = useNavigate()
   const { toast } = useToast()
   const [email, setEmail] = useState('')
@@ -55,13 +56,6 @@ export function LoginPage() {
     }
   }
 
-  const quickDemo = (role: 'lecturer' | 'student') => {
-    if (!demoMode) return
-    switchDemoRole(role)
-    toast(`Demo ${role} session`, 'success')
-    navigate('/dashboard')
-  }
-
   return (
     <div className="min-h-screen flex">
       <div className="hidden lg:flex lg:w-1/2 bg-gradient-to-br from-brand-700 via-brand-600 to-indigo-800 p-12 flex-col justify-between text-white">
@@ -98,11 +92,26 @@ export function LoginPage() {
             <p className="mt-1 text-slate-500">Use your LENORY account</p>
           </div>
 
+          {!hasSupabaseConfig && (
+            <div
+              role="alert"
+              className="flex items-start gap-3 p-4 rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-950/30 dark:border-amber-800 text-sm text-amber-800 dark:text-amber-200"
+            >
+              <AlertTriangle className="h-5 w-5 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-semibold">Supabase environment variables missing</p>
+                <p className="mt-0.5 text-xs opacity-90">
+                  Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY and restart/redeploy so authentication can connect.
+                </p>
+              </div>
+            </div>
+          )}
+
           <form onSubmit={handleEmail} className="space-y-4">
             <Input
               label="Email"
               type="email"
-              placeholder="you@university.edu.ng"
+              placeholder="you@university.edu"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               autoComplete="email"
@@ -122,7 +131,7 @@ export function LoginPage() {
                 {formError}
               </p>
             )}
-            <Button type="submit" className="w-full" size="lg" loading={submitting}>
+            <Button type="submit" className="w-full" size="lg" loading={submitting} disabled={!hasSupabaseConfig}>
               <Mail className="h-4 w-4" />
               Sign in with Email
             </Button>
@@ -143,27 +152,12 @@ export function LoginPage() {
             size="lg"
             onClick={handleGoogle}
             loading={submitting}
+            disabled={!hasSupabaseConfig}
             type="button"
           >
             <Chrome className="h-4 w-4" />
             Continue with Google
           </Button>
-
-          {demoMode && (
-            <div className="pt-4 border-t border-slate-200 dark:border-slate-800">
-              <p className="text-xs text-amber-600 mb-3 text-center font-medium">
-                Demo mode enabled (development only)
-              </p>
-              <div className="grid grid-cols-2 gap-3">
-                <Button variant="secondary" type="button" onClick={() => quickDemo('lecturer')} disabled={submitting}>
-                  Demo Lecturer
-                </Button>
-                <Button variant="secondary" type="button" onClick={() => quickDemo('student')} disabled={submitting}>
-                  Demo Student
-                </Button>
-              </div>
-            </div>
-          )}
 
           <p className="text-center text-xs text-slate-400">
             Authentication uses the shared LENORY Supabase project.

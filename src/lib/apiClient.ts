@@ -43,6 +43,9 @@ export async function apiRequest<T = unknown>(
 ): Promise<T> {
   const { method = 'GET', body, auth = true, headers = {}, signal } = options
   const base = getBaseUrl()
+  if (!base) {
+    throw new ApiError('Backend API URL (VITE_API_BASE_URL) is not configured', 0)
+  }
   const normalizedPath = path.startsWith('/') ? path : `/${path}`
   const url = `${base}${normalizedPath}`
 
@@ -82,9 +85,13 @@ export async function apiRequest<T = unknown>(
   if (!response.ok) {
     const message =
       (payload && typeof payload === 'object' && (payload as any).message) ||
-      (typeof payload === 'string' && payload) ||
+      (typeof payload === 'string' && !contentType.includes('text/html') && payload) ||
       defaultMessage(response.status)
     throw new ApiError(String(message), response.status, payload)
+  }
+
+  if (!isJson && contentType.includes('text/html')) {
+    throw new ApiError('Backend returned HTML instead of JSON. Verify VITE_API_BASE_URL.', 502)
   }
 
   return payload as T

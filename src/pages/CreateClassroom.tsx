@@ -34,15 +34,11 @@ export function CreateClassroomPage() {
     if (!user) return
     setLoading(true)
     try {
-      const classroom = await classroomService.createClassroom({
-        ...form,
-        lecturerId: user.id,
-        lecturerName: user.fullName,
-      })
+      const classroom = await classroomService.createClassroom(form)
       toast('Classroom created successfully', 'success')
       navigate(`/classrooms/${classroom.id}`)
-    } catch {
-      toast('Failed to create classroom', 'error')
+    } catch (err: any) {
+      toast(err?.message || 'Failed to create classroom', 'error')
     } finally {
       setLoading(false)
     }

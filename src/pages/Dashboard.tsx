@@ -9,6 +9,7 @@ import {
   Radio,
   FileText,
   UserPlus,
+  AlertCircle,
 } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
 import { classroomService } from '../services/classroom'
@@ -25,21 +26,38 @@ export function DashboardPage() {
   const [sessions, setSessions] = useState<PracticalSession[]>([])
   const [activities, setActivities] = useState<ActivityItem[]>([])
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
+    let mounted = true
     async function load() {
       if (!user) return
-      const [cls, ses, act] = await Promise.all([
-        classroomService.getMyClassrooms(user.id),
-        classroomService.getSessions(),
-        classroomService.getActivities(),
-      ])
-      setClassrooms(cls)
-      setSessions(ses)
-      setActivities(act)
-      setLoading(false)
+      setLoading(true)
+      setError(null)
+      try {
+        const [cls, ses, act] = await Promise.all([
+          classroomService.getMyClassrooms(user.id),
+          classroomService.getSessions(),
+          classroomService.getActivities(),
+        ])
+        if (!mounted) return
+        setClassrooms(cls)
+        setSessions(ses)
+        setActivities(act)
+      } catch (err: any) {
+        if (!mounted) return
+        setClassrooms([])
+        setSessions([])
+        setActivities([])
+        setError(err?.message || 'Unable to load classroom data from backend.')
+      } finally {
+        if (mounted) setLoading(false)
+      }
     }
     load()
+    return () => {
+      mounted = false
+    }
   }, [user])
 
   if (loading) return <PageLoader />
@@ -50,6 +68,19 @@ export function DashboardPage() {
 
   return (
     <div className="space-y-6 animate-fade-in">
+      {error && (
+        <div
+          role="alert"
+          className="flex items-start gap-3 p-4 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 text-sm text-amber-800 dark:text-amber-200"
+        >
+          <AlertCircle className="h-5 w-5 shrink-0 mt-0.5" />
+          <div>
+            <p className="font-medium">Backend data unavailable</p>
+            <p className="text-xs mt-0.5 opacity-90">{error}</p>
+          </div>
+        </div>
+      )}
+
       {/* Welcome */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
@@ -57,19 +88,15 @@ export function DashboardPage() {
             Welcome back, {user?.fullName?.split(' ')[0]}
           </h1>
           <p className="text-slate-500 mt-1">
-            {isLecturer
-              ? 'Manage your classrooms and practical sessions'
-              : 'Join your practical sessions and follow along'}
+            Manage your classrooms or join practical sessions
           </p>
         </div>
-        {isLecturer && (
-          <Link to="/classrooms/create">
-            <Button>
-              <Plus className="h-4 w-4" />
-              Create Classroom
-            </Button>
-          </Link>
-        )}
+        <Link to="/classrooms/create">
+          <Button>
+            <Plus className="h-4 w-4" />
+            Create Classroom
+          </Button>
+        </Link>
       </div>
 
       {/* Live banner */}
@@ -168,6 +195,13 @@ export function DashboardPage() {
             </Link>
           </div>
           <div className="grid sm:grid-cols-2 gap-4">
+            {classrooms.length === 0 && (
+              <Card className="sm:col-span-2">
+                <CardContent className="py-6 text-center text-sm text-slate-500">
+                  No classrooms yet.
+                </CardContent>
+              </Card>
+            )}
             {classrooms.slice(0, 4).map((c) => (
               <Link key={c.id} to={`/classrooms/${c.id}`}>
                 <Card className="h-full hover:border-brand-300 dark:hover:border-brand-700 transition-colors cursor-pointer">
@@ -219,38 +253,39 @@ export function DashboardPage() {
 
         {/* Activity + quick actions */}
         <div className="space-y-4">
-          {isLecturer && (
-            <Card>
-              <CardHeader>
-                <CardTitle>Quick Actions</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-2">
-                <Link to="/classrooms/create">
-                  <Button variant="outline" className="w-full justify-start">
-                    <Plus className="h-4 w-4" /> Create classroom
+          <Card>
+            <CardHeader>
+              <CardTitle>Quick Actions</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-2">
+              <Link to="/classrooms/create">
+                <Button variant="outline" className="w-full justify-start">
+                  <Plus className="h-4 w-4" /> Create classroom
+                </Button>
+              </Link>
+              <Link to="/invitations">
+                <Button variant="outline" className="w-full justify-start">
+                  <UserPlus className="h-4 w-4" /> View invitations
+                </Button>
+              </Link>
+              {liveSession && (
+                <Link to={`/classrooms/${liveSession.classroomId}/live?session=${liveSession.id}`}>
+                  <Button className="w-full justify-start" variant="danger">
+                    <Radio className="h-4 w-4" /> Go to live session
                   </Button>
                 </Link>
-                <Link to="/classrooms">
-                  <Button variant="outline" className="w-full justify-start">
-                    <UserPlus className="h-4 w-4" /> Invite students
-                  </Button>
-                </Link>
-                {liveSession && (
-                  <Link to={`/classrooms/${liveSession.classroomId}/live?session=${liveSession.id}`}>
-                    <Button className="w-full justify-start" variant="danger">
-                      <Radio className="h-4 w-4" /> Go to live session
-                    </Button>
-                  </Link>
-                )}
-              </CardContent>
-            </Card>
-          )}
+              )}
+            </CardContent>
+          </Card>
 
           <Card>
             <CardHeader>
               <CardTitle>Recent Activity</CardTitle>
             </CardHeader>
             <CardContent className="space-y-4">
+              {activities.length === 0 && (
+                <p className="text-sm text-slate-500">No recent activity.</p>
+              )}
               {activities.slice(0, 6).map((a) => (
                 <div key={a.id} className="flex gap-3">
                   <div className="h-2 w-2 mt-2 rounded-full bg-brand-500 shrink-0" />

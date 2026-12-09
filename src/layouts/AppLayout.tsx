@@ -11,8 +11,6 @@ import {
   Moon,
   Sun,
   GraduationCap,
-  Users,
-  Settings,
 } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
 import { useTheme } from '../contexts/ThemeContext'
@@ -20,7 +18,7 @@ import { Button } from '../components/ui/Button'
 import { cn } from '../lib/utils'
 
 export function AppLayout() {
-  const { user, signOut, isLecturer, switchDemoRole, demoMode } = useAuth()
+  const { user, signOut } = useAuth()
   const { theme, toggleTheme } = useTheme()
   const navigate = useNavigate()
   const [mobileOpen, setMobileOpen] = useState(false)
@@ -81,30 +79,6 @@ export function AppLayout() {
           </nav>
 
           <div className="flex items-center gap-2">
-            {/* Demo role switcher — only when VITE_ENABLE_DEMO_MODE=true */}
-            {demoMode && (
-            <div className="hidden md:flex items-center gap-1 mr-2 px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs">
-              <button
-                onClick={() => switchDemoRole('lecturer')}
-                className={cn(
-                  'px-2 py-1 rounded',
-                  isLecturer ? 'bg-white dark:bg-slate-700 shadow-sm font-medium' : 'text-slate-500'
-                )}
-              >
-                Lecturer
-              </button>
-              <button
-                onClick={() => switchDemoRole('student')}
-                className={cn(
-                  'px-2 py-1 rounded',
-                  !isLecturer ? 'bg-white dark:bg-slate-700 shadow-sm font-medium' : 'text-slate-500'
-                )}
-              >
-                Student
-              </button>
-            </div>
-            )}
-
             <Button variant="ghost" size="icon" onClick={toggleTheme} aria-label="Toggle theme">
               {theme === 'dark' ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />}
             </Button>
@@ -115,7 +89,7 @@ export function AppLayout() {
               </div>
               <div className="hidden md:block text-left">
                 <p className="text-sm font-medium leading-tight">{user?.fullName}</p>
-                <p className="text-xs text-slate-500">{user?.lenoryId}</p>
+                {user?.lenoryId && <p className="text-xs text-slate-500">{user.lenoryId}</p>}
               </div>
             </div>
 
@@ -157,19 +131,6 @@ export function AppLayout() {
                 </NavLink>
               ))}
             </nav>
-            {demoMode && (
-            <div className="mt-6 pt-4 border-t border-slate-200 dark:border-slate-700">
-              <p className="text-xs text-slate-500 mb-2 px-3">Demo role</p>
-              <div className="flex gap-2 px-3">
-                <Button size="sm" variant={isLecturer ? 'primary' : 'outline'} onClick={() => switchDemoRole('lecturer')}>
-                  <Users className="h-4 w-4" /> Lecturer
-                </Button>
-                <Button size="sm" variant={!isLecturer ? 'primary' : 'outline'} onClick={() => switchDemoRole('student')}>
-                  Student
-                </Button>
-              </div>
-            </div>
-            )}
           </div>
         </div>
       )}

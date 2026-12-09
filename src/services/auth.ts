@@ -1,15 +1,11 @@
 /**
  * Authentication service — LENORY shared Supabase project.
- * Production: real Supabase only (no mock fallback).
- * Demo personas: only when VITE_ENABLE_DEMO_MODE=true.
+ * Real Supabase authentication only (no demo mode or mock fallback).
  */
 import type { User } from '../types'
 import { mapLenoryProfile } from '../types'
-import { supabase, hasSupabaseConfig, isDemoModeEnabled } from '../lib/supabase'
+import { supabase, hasSupabaseConfig } from '../lib/supabase'
 import { api, ApiError } from '../lib/apiClient'
-import { DEMO_LECTURER, DEMO_STUDENTS } from '../data/mock'
-
-const DEMO_STORAGE_KEY = 'lenory_classroom_demo_user'
 
 export interface AuthService {
   getSessionAccessToken(): Promise<string | null>
@@ -17,8 +13,6 @@ export interface AuthService {
   signInWithEmail(email: string, password: string): Promise<User>
   signInWithGoogle(): Promise<void>
   signOut(): Promise<void>
-  switchDemoRole?(role: 'lecturer' | 'student', studentIndex?: number): User
-  isDemoMode(): boolean
 }
 
 async function loadProfileFromApi(): Promise<User | null> {
@@ -47,10 +41,6 @@ async function loadProfileFromApi(): Promise<User | null> {
 }
 
 class SupabaseAuthService implements AuthService {
-  isDemoMode(): boolean {
-    return isDemoModeEnabled()
-  }
-
   async getSessionAccessToken(): Promise<string | null> {
     if (!hasSupabaseConfig) return null
     const { data } = await supabase.auth.getSession()
@@ -58,14 +48,6 @@ class SupabaseAuthService implements AuthService {
   }
 
   async fetchProfile(): Promise<User | null> {
-    if (isDemoModeEnabled()) {
-      try {
-        const raw = localStorage.getItem(DEMO_STORAGE_KEY)
-        if (raw) return JSON.parse(raw) as User
-      } catch {
-        /* ignore */
-      }
-    }
     if (!hasSupabaseConfig) return null
     const { data } = await supabase.auth.getSession()
     if (!data.session?.user) return null
@@ -74,16 +56,7 @@ class SupabaseAuthService implements AuthService {
 
   async signInWithEmail(email: string, password: string): Promise<User> {
     if (!hasSupabaseConfig) {
-      if (!isDemoModeEnabled()) {
-        throw new Error('Supabase authentication is not configured')
-      }
-      const normalized = email.trim().toLowerCase()
-      const user =
-        normalized.includes('adeola') || normalized.includes('lecturer')
-          ? DEMO_LECTURER
-          : DEMO_STUDENTS.find((s) => s.email.toLowerCase() === normalized) || DEMO_STUDENTS[0]
-      localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(user))
-      return user
+      throw new Error('Supabase authentication is not configured (missing VITE_SUPABASE_URL or VITE_SUPABASE_ANON_KEY).')
     }
     const { data, error } = await supabase.auth.signInWithPassword({
       email: email.trim(),
@@ -108,7 +81,7 @@ class SupabaseAuthService implements AuthService {
 
   async signInWithGoogle(): Promise<void> {
     if (!hasSupabaseConfig) {
-      throw new Error('Google sign-in requires Supabase configuration. Use Demo Lecturer or Demo Student below.')
+      throw new Error('Google sign-in requires VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY.')
     }
     const { error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
@@ -122,24 +95,9 @@ class SupabaseAuthService implements AuthService {
   }
 
   async signOut(): Promise<void> {
-    if (isDemoModeEnabled()) {
-      localStorage.removeItem(DEMO_STORAGE_KEY)
-    }
     if (hasSupabaseConfig) {
       await supabase.auth.signOut()
     }
-  }
-
-  switchDemoRole(role: 'lecturer' | 'student', studentIndex = 0): User {
-    if (!isDemoModeEnabled()) {
-      throw new Error('Demo mode is disabled')
-    }
-    const user =
-      role === 'lecturer'
-        ? DEMO_LECTURER
-        : DEMO_STUDENTS[studentIndex % DEMO_STUDENTS.length]
-    localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(user))
-    return user
   }
 }
 

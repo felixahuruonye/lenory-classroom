@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef } from 'react'
-import { useParams, useSearchParams, Link } from 'react-router-dom'
+import { useParams, useSearchParams, Link, useNavigate } from 'react-router-dom'
 import {
   Monitor,
   Code2,
@@ -41,17 +41,19 @@ type MobileTab = 'screen' | 'code' | 'chat' | 'people'
 
 export function LiveClassroomPage() {
   const { id } = useParams<{ id: string }>()
+  const navigate = useNavigate()
   const [searchParams] = useSearchParams()
-  const sessionId = searchParams.get('session') || 'ses-live'
-  const { user, isLecturer } = useAuth()
+  const sessionId = searchParams.get('session') || ''
+  const { user } = useAuth()
   const { toast } = useToast()
 
   const [session, setSession] = useState<PracticalSession | null>(null)
+  const [memberRole, setMemberRole] = useState<string | null>(null)
   const [files, setFiles] = useState<CodeFile[]>([])
   const [currentFile, setCurrentFile] = useState<CodeFile | null>(null)
   const [messages, setMessages] = useState<ChatMessage[]>([])
-  const [bridge, setBridge] = useState<BridgeStatus>(classroomService.getBridgeStatus())
-  const [screenSharing, setScreenSharing] = useState(true)
+  const [bridge, setBridge] = useState<BridgeStatus>({ connected: false })
+  const [screenSharing, setScreenSharing] = useState(false)
   const [viewMode, setViewMode] = useState<ViewMode>('split')
   const [mobileTab, setMobileTab] = useState<MobileTab>('code')
   const [followLecturer, setFollowLecturer] = useState(true)
@@ -66,23 +68,37 @@ export function LiveClassroomPage() {
   const [duration, setDuration] = useState(0)
   const chatEndRef = useRef<HTMLDivElement>(null)
 
+  const isLecturer = memberRole === 'owner' || memberRole === 'co-lecturer'
+
   useEffect(() => {
+    if (!sessionId) return
+    let mounted = true
     async function load() {
-      const [s, f, c, msg] = await Promise.all([
-        classroomService.getSession(sessionId),
-        classroomService.getCodeFiles(),
-        classroomService.getCurrentCodeFile(),
-        classroomService.getChat(sessionId),
-      ])
-      setSession(s)
-      setFiles(f)
-      setCurrentFile(c)
-      setMessages(msg)
-      setScreenSharing(classroomService.isScreenSharing())
-      setBridge(classroomService.getBridgeStatus())
+      try {
+        const [s, membership, f, msg, b] = await Promise.all([
+          classroomService.getSession(sessionId),
+          id ? classroomService.getMembership(id).catch(() => null) : Promise.resolve(null),
+          classroomService.getCodeFiles(sessionId).catch(() => [] as CodeFile[]),
+          classroomService.getChat(sessionId).catch(() => [] as ChatMessage[]),
+          classroomService.getBridgeStatus(sessionId).catch(() => ({ connected: false })),
+        ])
+        if (!mounted) return
+        setSession(s)
+        setMemberRole(membership?.role ?? null)
+        setFiles(f)
+        setCurrentFile(f[0] ?? null)
+        setMessages(msg)
+        setBridge(b)
+        classroomService.joinSession(sessionId).catch(() => {})
+      } catch (err: any) {
+        if (mounted) toast(err?.message || 'Unable to load live session', 'error')
+      }
     }
     load()
-  }, [sessionId])
+    return () => {
+      mounted = false
+    }
+  }, [id, sessionId, toast])
 
   useEffect(() => {
     if (!session?.startedAt) return
@@ -106,25 +122,31 @@ export function LiveClassroomPage() {
       : `${m}:${String(s).padStart(2, '0')}`
   }
 
-  const selectFile = (file: CodeFile) => {
+  const selectFile = async (file: CodeFile) => {
     setCurrentFile(file)
-    classroomService.setCurrentCodeFile(file.path)
-    if (isLecturer) {
-      toast(`Now teaching: ${file.name}`, 'info')
+    if (!sessionId) return
+    try {
+      await classroomService.setCurrentCodeFile(sessionId, file.path)
+      if (isLecturer) {
+        toast(`Now teaching: ${file.name}`, 'info')
+      }
+    } catch (err: any) {
+      toast(err?.message || 'Unable to sync active file', 'error')
     }
   }
 
   const sendMessage = async () => {
-    if (!chatInput.trim() || !user) return
-    const msg = await classroomService.sendChatMessage({
-      sessionId,
-      userId: user.id,
-      userName: user.fullName,
-      role: user.role || user.platformRole || 'student',
-      content: chatInput.trim(),
-    })
-    setMessages((m) => [...m, msg])
-    setChatInput('')
+    if (!chatInput.trim() || !user || !sessionId) return
+    try {
+      const msg = await classroomService.sendChatMessage({
+        sessionId,
+        content: chatInput.trim(),
+      })
+      setMessages((m) => [...m, msg])
+      setChatInput('')
+    } catch (err: any) {
+      toast(err?.message || 'Failed to send message', 'error')
+    }
   }
 
   const askAI = async () => {
@@ -136,12 +158,17 @@ export function LiveClassroomPage() {
       { id: `u-${Date.now()}`, role: 'user', content: q, timestamp: new Date().toISOString() },
     ])
     setAiLoading(true)
-    const res = await aiService.ask(q, {
-      code: currentFile?.content,
-      fileName: currentFile?.name,
-    })
-    setAiMessages((m) => [...m, res])
-    setAiLoading(false)
+    try {
+      const res = await aiService.ask(q, {
+        code: currentFile?.content,
+        fileName: currentFile?.name,
+      })
+      setAiMessages((m) => [...m, res])
+    } catch (err: any) {
+      toast(err?.message || 'Classroom AI request failed', 'error')
+    } finally {
+      setAiLoading(false)
+    }
   }
 
   const copyCode = () => {
@@ -153,24 +180,22 @@ export function LiveClassroomPage() {
   }
 
   const toggleScreenShare = () => {
-    const next = !screenSharing
-    classroomService.setScreenSharing(next)
-    setScreenSharing(next)
-    toast(next ? 'Screen sharing started' : 'Screen sharing stopped', 'info')
+    toast('WebRTC screen sharing is not enabled yet', 'info')
   }
 
   const toggleBridge = () => {
-    const next = !bridge.connected
-    classroomService.setBridgeConnected(next)
-    setBridge(classroomService.getBridgeStatus())
-    toast(next ? 'Bridge connected (mock)' : 'Bridge disconnected', 'info')
+    toast('LENORY Classroom Bridge connection is not active yet', 'info')
   }
 
   const endSession = async () => {
     if (!session) return
-    await classroomService.endSession(session.id)
-    toast('Session ended', 'success')
-    window.location.href = `/classrooms/${id}`
+    try {
+      await classroomService.endSession(session.id)
+      toast('Session ended', 'success')
+      navigate(`/classrooms/${id}`)
+    } catch (err: any) {
+      toast(err?.message || 'Failed to end session', 'error')
+    }
   }
 
   const publishedFiles = files.filter((f) => f.isPublished || isLecturer)
@@ -262,10 +287,7 @@ export function LiveClassroomPage() {
           <div className="flex-1 bg-gradient-to-br from-slate-800 to-slate-900 flex items-center justify-center p-6">
             <div className="text-center space-y-3">
               <Monitor className="h-16 w-16 text-slate-600 mx-auto" />
-              <p className="text-slate-400 text-sm">Lecturer's screen share (mock preview)</p>
-              <p className="text-xs text-slate-500 max-w-xs mx-auto">
-                In production, WebRTC stream from the lecturer or LENORY Classroom Bridge will appear here.
-              </p>
+              <p className="text-slate-400 text-sm">Waiting for live WebRTC stream</p>
               {isLecturer && (
                 <div className="flex justify-center gap-2 pt-2">
                   <Button size="sm" variant="secondary" onClick={toggleScreenShare}>
@@ -331,11 +353,16 @@ export function LiveClassroomPage() {
               <input
                 type="checkbox"
                 checked={f.isPublished}
-                onChange={(e) => {
-                  classroomService.publishFile(f.path, e.target.checked)
-                  setFiles((prev) =>
-                    prev.map((x) => (x.path === f.path ? { ...x, isPublished: e.target.checked } : x))
-                  )
+                onChange={async (e) => {
+                  const checked = e.target.checked
+                  try {
+                    await classroomService.publishFile(sessionId, f.path, checked)
+                    setFiles((prev) =>
+                      prev.map((x) => (x.path === f.path ? { ...x, isPublished: checked } : x))
+                    )
+                  } catch (err: any) {
+                    toast(err?.message || 'Unable to update file visibility', 'error')
+                  }
                 }}
                 className="rounded"
               />
@@ -391,29 +418,19 @@ export function LiveClassroomPage() {
 
   const Participants = () => (
     <div className="p-3 space-y-2 text-sm">
-      <div className="flex items-center gap-2 p-2 rounded-lg bg-brand-50 dark:bg-brand-900/20">
-        <div className="h-8 w-8 rounded-full bg-brand-600 text-white flex items-center justify-center text-xs font-bold">
-          {session?.classroomName?.charAt(0) || 'L'}
-        </div>
-        <div>
-          <p className="font-medium text-sm">Dr. Adeola Okonkwo</p>
-          <p className="text-xs text-brand-600">Lecturer · Host</p>
-        </div>
-      </div>
-      {['Chioma Eze', 'Ibrahim Bello', 'Funke Adebayo', 'Tunde Ogunleye'].map((name, i) => (
-        <div key={name} className="flex items-center gap-2 p-2">
-          <div className="relative">
-            <div className="h-8 w-8 rounded-full bg-slate-200 dark:bg-slate-700 flex items-center justify-center text-xs font-medium">
-              {name.charAt(0)}
-            </div>
-            <span className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full bg-emerald-500 border-2 border-white dark:border-slate-900" />
+      {user ? (
+        <div className="flex items-center gap-2 p-2 rounded-lg bg-brand-50 dark:bg-brand-900/20">
+          <div className="h-8 w-8 rounded-full bg-brand-600 text-white flex items-center justify-center text-xs font-bold">
+            {user.fullName?.charAt(0) || 'U'}
           </div>
           <div>
-            <p className="font-medium text-sm">{name}</p>
-            <p className="text-xs text-slate-500">Joined {5 + i * 2}m ago</p>
+            <p className="font-medium text-sm">{user.fullName}</p>
+            <p className="text-xs text-brand-600 capitalize">{isLecturer ? 'Lecturer · You' : 'Student · You'}</p>
           </div>
         </div>
-      ))}
+      ) : (
+        <p className="text-xs text-slate-500 p-2">No participant data available.</p>
+      )}
     </div>
   )
 
@@ -545,7 +562,7 @@ export function LiveClassroomPage() {
                   participantsOpen && 'border-b-2 border-brand-600 text-brand-600'
                 )}
               >
-                <Users className="h-3.5 w-3.5" /> People ({(session?.studentCount || 4) + 1})
+                <Users className="h-3.5 w-3.5" /> People ({session?.studentCount ?? 0})
               </button>
             </div>
             <div className="flex-1 overflow-hidden">
@@ -615,7 +632,6 @@ export function LiveClassroomPage() {
               <div className="flex items-center gap-2">
                 <Bot className="h-5 w-5 text-brand-600" />
                 <span className="font-semibold">Classroom AI</span>
-                <Badge variant="default" className="text-[10px]">Mock</Badge>
               </div>
               <Button variant="ghost" size="icon" onClick={() => setAiOpen(false)}>
                 <X className="h-5 w-5" />

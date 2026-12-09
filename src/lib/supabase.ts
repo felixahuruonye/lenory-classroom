@@ -11,7 +11,7 @@ const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY || ''
 export const hasSupabaseConfig = Boolean(supabaseUrl && supabaseAnonKey)
 
 if (!hasSupabaseConfig) {
-  console.warn('[LENORY] Missing VITE_SUPABASE_URL or VITE_SUPABASE_ANON_KEY — demo mode fallback active')
+  console.error('Missing VITE_SUPABASE_URL or VITE_SUPABASE_ANON_KEY')
 }
 
 export const supabase: SupabaseClient = createClient(
@@ -25,9 +25,3 @@ export const supabase: SupabaseClient = createClient(
     },
   }
 )
-
-export const isDemoModeEnabled = (): boolean => {
-  if (import.meta.env.VITE_ENABLE_DEMO_MODE === 'false') return false
-  if (import.meta.env.VITE_ENABLE_DEMO_MODE === 'true') return true
-  return !hasSupabaseConfig
-}

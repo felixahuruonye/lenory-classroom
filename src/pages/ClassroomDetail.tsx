@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { useParams, Link, useSearchParams } from 'react-router-dom'
+import { useParams, Link, useSearchParams, useNavigate } from 'react-router-dom'
 import {
   ArrowLeft,
   Users,
@@ -40,18 +40,21 @@ type Tab = (typeof TABS)[number]
 
 export function ClassroomDetailPage() {
   const { id } = useParams<{ id: string }>()
+  const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const tab = (searchParams.get('tab') as Tab) || 'overview'
-  const { user, isLecturer } = useAuth()
+  const { user } = useAuth()
   const { toast } = useToast()
 
   const [classroom, setClassroom] = useState<Classroom | null>(null)
+  const [memberRole, setMemberRole] = useState<string | null>(null)
   const [members, setMembers] = useState<ClassroomMember[]>([])
   const [sessions, setSessions] = useState<PracticalSession[]>([])
   const [files, setFiles] = useState<ClassroomFile[]>([])
   const [invitations, setInvitations] = useState<Invitation[]>([])
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([])
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [inviteOpen, setInviteOpen] = useState(false)
   const [scheduleOpen, setScheduleOpen] = useState(false)
   const [inviteEmail, setInviteEmail] = useState('')
@@ -61,28 +64,49 @@ export function ClassroomDetailPage() {
 
   useEffect(() => {
     if (!id) return
+    let mounted = true
     async function load() {
-      const [c, m, s, f, inv] = await Promise.all([
-        classroomService.getClassroom(id!),
-        classroomService.getMembers(id!),
-        classroomService.getSessions(id!),
-        classroomService.getFiles(id!),
-        classroomService.getInvitations(undefined, id!),
-      ])
-      setClassroom(c)
-      setMembers(m.filter((x) => x.status === 'active'))
-      setSessions(s)
-      setFiles(f)
-      setInvitations(inv)
-      const ended = s.find((x) => x.status === 'ended')
-      if (ended) {
-        const att = await classroomService.getAttendance(ended.id)
-        setAttendance(att)
+      setLoading(true)
+      setLoadError(null)
+      try {
+        const [c, membership, m, s, f, inv] = await Promise.all([
+          classroomService.getClassroom(id!),
+          classroomService.getMembership(id!).catch(() => null),
+          classroomService.getMembers(id!),
+          classroomService.getSessions(id!),
+          classroomService.getFiles(id!).catch(() => [] as ClassroomFile[]),
+          classroomService.getInvitations(undefined, id!).catch(() => [] as Invitation[]),
+        ])
+        if (!mounted) return
+        setClassroom(c)
+        setMemberRole(membership?.role ?? null)
+        setMembers(m.filter((x) => x.status === 'active'))
+        setSessions(s)
+        setFiles(f)
+        setInvitations(inv)
+        const ended = s.find((x) => x.status === 'ended')
+        if (ended) {
+          const att = await classroomService.getAttendance(ended.id).catch(() => [])
+          if (mounted) setAttendance(att)
+        }
+      } catch (err: any) {
+        if (!mounted) return
+        setClassroom(null)
+        setLoadError(err?.message || 'Unable to load classroom details.')
+      } finally {
+        if (mounted) setLoading(false)
       }
-      setLoading(false)
     }
     load()
+    return () => {
+      mounted = false
+    }
   }, [id])
+
+  const isLecturer =
+    memberRole === 'owner' ||
+    memberRole === 'co-lecturer' ||
+    (Boolean(user?.id) && classroom?.lecturerId === user?.id)
 
   const setTab = (t: Tab) => setSearchParams({ tab: t })
 
@@ -91,20 +115,21 @@ export function ClassroomDetailPage() {
       toast('Enter email or LENORY ID', 'error')
       return
     }
-    await classroomService.createInvitation({
-      classroomId: classroom.id,
-      classroomName: classroom.name,
-      subject: classroom.subject,
-      lecturerName: classroom.lecturerName,
-      email: inviteEmail || undefined,
-      lenoryId: inviteLenoryId || undefined,
-    })
-    const inv = await classroomService.getInvitations(undefined, classroom.id)
-    setInvitations(inv)
-    toast('Invitation sent', 'success')
-    setInviteOpen(false)
-    setInviteEmail('')
-    setInviteLenoryId('')
+    try {
+      await classroomService.createInvitation({
+        classroomId: classroom.id,
+        email: inviteEmail || undefined,
+        lenoryId: inviteLenoryId || undefined,
+      })
+      const inv = await classroomService.getInvitations(undefined, classroom.id)
+      setInvitations(inv)
+      toast('Invitation sent', 'success')
+      setInviteOpen(false)
+      setInviteEmail('')
+      setInviteLenoryId('')
+    } catch (err: any) {
+      toast(err?.message || 'Failed to send invitation', 'error')
+    }
   }
 
   const handleSchedule = async () => {
@@ -112,37 +137,52 @@ export function ClassroomDetailPage() {
       toast('Title and date are required', 'error')
       return
     }
-    await classroomService.scheduleSession({
-      classroomId: classroom.id,
-      classroomName: classroom.name,
-      title: sessionTitle,
-      subject: classroom.subject,
-      scheduledAt: new Date(sessionDate).toISOString(),
-    })
-    const s = await classroomService.getSessions(classroom.id)
-    setSessions(s)
-    toast('Session scheduled', 'success')
-    setScheduleOpen(false)
-    setSessionTitle('')
-    setSessionDate('')
+    try {
+      await classroomService.scheduleSession({
+        classroomId: classroom.id,
+        title: sessionTitle,
+        subject: classroom.subject,
+        scheduledAt: new Date(sessionDate).toISOString(),
+      })
+      const s = await classroomService.getSessions(classroom.id)
+      setSessions(s)
+      toast('Session scheduled', 'success')
+      setScheduleOpen(false)
+      setSessionTitle('')
+      setSessionDate('')
+    } catch (err: any) {
+      toast(err?.message || 'Failed to schedule session', 'error')
+    }
   }
 
   const handleStart = async (sessionId: string) => {
-    await classroomService.startSession(sessionId)
-    toast('Session started', 'success')
-    window.location.href = `/classrooms/${id}/live?session=${sessionId}`
+    try {
+      await classroomService.startSession(sessionId)
+      toast('Session started', 'success')
+      navigate(`/classrooms/${id}/live?session=${sessionId}`)
+    } catch (err: any) {
+      toast(err?.message || 'Failed to start session', 'error')
+    }
   }
 
   const handleRemove = async (memberId: string) => {
-    await classroomService.removeMember(memberId)
-    setMembers((m) => m.filter((x) => x.id !== memberId))
-    toast('Student removed', 'success')
+    if (!id) return
+    try {
+      await classroomService.removeMember(id, memberId)
+      setMembers((m) => m.filter((x) => x.id !== memberId))
+      toast('Student removed', 'success')
+    } catch (err: any) {
+      toast(err?.message || 'Failed to remove student', 'error')
+    }
   }
 
   if (loading) return <PageLoader />
   if (!classroom) {
     return (
-      <EmptyState title="Classroom not found" description="This classroom may have been removed." />
+      <EmptyState
+        title={loadError ? 'Unable to load classroom' : 'Classroom not found'}
+        description={loadError || 'This classroom may have been removed.'}
+      />
     )
   }
 
@@ -499,20 +539,20 @@ export function ClassroomDetailPage() {
               <div className="flex gap-2">
                 <Input
                   readOnly
-                  value={`https://classroom.lenory.app/invite/${classroom.id}`}
+                  value={`${window.location.origin}/invitations`}
                   className="font-mono text-xs"
                 />
                 <Button
                   variant="outline"
                   onClick={() => {
-                    navigator.clipboard?.writeText(`https://classroom.lenory.app/invite/${classroom.id}`)
+                    navigator.clipboard?.writeText(`${window.location.origin}/invitations`)
                     toast('Link copied', 'success')
                   }}
                 >
                   <LinkIcon className="h-4 w-4" />
                 </Button>
               </div>
-              <p className="text-xs text-slate-500 mt-2">Shareable invite link (mock)</p>
+              <p className="text-xs text-slate-500 mt-2">Students can accept invitations from their Invitations page</p>
             </CardContent>
           </Card>
           <Card>

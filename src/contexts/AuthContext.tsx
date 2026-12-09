@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react'
 import type { User } from '../types'
 import { authService } from '../services/auth'
-import { supabase, isDemoModeEnabled } from '../lib/supabase'
+import { supabase, hasSupabaseConfig } from '../lib/supabase'
 
 interface AuthContextValue {
   user: User | null
@@ -9,11 +9,9 @@ interface AuthContextValue {
   signIn: (email: string, password: string) => Promise<void>
   signInWithGoogle: () => Promise<void>
   signOut: () => Promise<void>
-  switchDemoRole: (role: 'lecturer' | 'student', studentIndex?: number) => void
   refreshProfile: () => Promise<void>
   isLecturer: boolean
   isStudent: boolean
-  demoMode: boolean
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null)
@@ -21,7 +19,6 @@ const AuthContext = createContext<AuthContextValue | null>(null)
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null)
   const [loading, setLoading] = useState(true)
-  const demoMode = isDemoModeEnabled()
 
   const refreshProfile = useCallback(async () => {
     const profile = await authService.fetchProfile()
@@ -33,9 +30,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     const init = async () => {
       try {
-        if (demoMode) {
-          const profile = await authService.fetchProfile()
-          if (mounted) setUser(profile)
+        if (!hasSupabaseConfig) {
+          if (mounted) setUser(null)
           return
         }
         const { data } = await supabase.auth.getSession()
@@ -53,6 +49,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     init()
 
+    if (!hasSupabaseConfig) {
+      return () => {
+        mounted = false
+      }
+    }
+
     const { data: sub } = supabase.auth.onAuthStateChange(async (event, session) => {
       if (!mounted) return
       if (event === 'SIGNED_OUT') {
@@ -69,7 +71,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       mounted = false
       sub.subscription.unsubscribe()
     }
-  }, [demoMode])
+  }, [])
 
   const signIn = useCallback(async (email: string, password: string) => {
     const u = await authService.signInWithEmail(email, password)
@@ -85,15 +87,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(null)
   }, [])
 
-  const switchDemoRole = useCallback(
-    (role: 'lecturer' | 'student', studentIndex = 0) => {
-      if (!demoMode || !authService.switchDemoRole) return
-      const u = authService.switchDemoRole(role, studentIndex)
-      setUser(u)
-    },
-    [demoMode]
-  )
-
   const isLecturer = user?.role === 'lecturer' || user?.platformRole === 'lecturer'
 
   return (
@@ -104,11 +97,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         signIn,
         signInWithGoogle,
         signOut,
-        switchDemoRole,
         refreshProfile,
         isLecturer,
         isStudent: !isLecturer,
-        demoMode,
       }}
     >
       {children}

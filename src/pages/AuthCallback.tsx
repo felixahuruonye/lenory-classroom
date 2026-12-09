@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { PageLoader } from '../components/ui/Spinner'
-import { supabase } from '../lib/supabase'
+import { supabase, hasSupabaseConfig } from '../lib/supabase'
 import { authService } from '../services/auth'
 
 export function AuthCallbackPage() {
@@ -13,6 +13,20 @@ export function AuthCallbackPage() {
 
     async function finish() {
       try {
+        if (!hasSupabaseConfig) {
+          throw new Error('Supabase is not configured')
+        }
+        const searchParams = new URLSearchParams(window.location.search)
+        const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''))
+        const oauthError =
+          searchParams.get('error_description') ||
+          searchParams.get('error') ||
+          hashParams.get('error_description') ||
+          hashParams.get('error')
+        if (oauthError) {
+          throw new Error(oauthError)
+        }
+
         const { data, error: sessionError } = await supabase.auth.getSession()
         if (sessionError) throw new Error(sessionError.message)
         if (!data.session) {
