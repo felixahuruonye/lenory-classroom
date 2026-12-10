@@ -14,13 +14,20 @@ export function CreateClassroomPage() {
   const navigate = useNavigate()
   const { toast } = useToast()
   const [loading, setLoading] = useState(false)
-  const [form, setForm] = useState({
+  const [form, setForm] = useState<{
+    name: string
+    subject: string
+    courseCode: string
+    description: string
+    institution: string
+    visibility: 'private' | 'invite-only' | 'public'
+  }>({
     name: '',
     subject: 'Programming',
     courseCode: '',
     description: '',
     institution: user?.institution || '',
-    visibility: 'invite-only' as const,
+    visibility: 'private',
   })
 
   const update = (key: string, value: string) => setForm((f) => ({ ...f, [key]: value }))
@@ -109,9 +116,8 @@ export function CreateClassroomPage() {
               value={form.visibility}
               onChange={(e) => update('visibility', e.target.value)}
               options={[
-                { value: 'invite-only', label: 'Invite only — students need an invitation' },
-                { value: 'private', label: 'Private — only you and accepted members' },
-                { value: 'public', label: 'Public — discoverable (future)' },
+                { value: 'private', label: 'Private — join only by email invite or Copy Link' },
+                { value: 'public', label: 'Public — visible on Invitations page for all LENORY users' },
               ]}
             />
             <div className="flex gap-3 pt-2">

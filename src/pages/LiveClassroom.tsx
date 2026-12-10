@@ -125,6 +125,14 @@ export function LiveClassroomPage() {
           classroomService.getAttendance(sessionId).catch(() => null),
         ])
         if (!active) return
+        if (id && !isLecturer) {
+          classroomService.getMembership(id).catch((err: any) => {
+            if (active && (err?.status === 403 || err?.status === 404)) {
+              toast('You were removed from this classroom for this session.', 'error')
+              navigate('/classrooms', { replace: true })
+            }
+          })
+        }
         if (s) setSession(s)
         if (msg) setMessages(msg)
         if (att) setAttendance(att)
@@ -152,7 +160,7 @@ export function LiveClassroomPage() {
       active = false
       clearInterval(iv)
     }
-  }, [sessionId, isLecturer, followLecturer])
+  }, [id, sessionId, isLecturer, followLecturer, navigate, toast])
 
   useEffect(() => {
     if (!session?.startedAt) return
@@ -611,6 +619,12 @@ export function LiveClassroomPage() {
 
           {isLecturer && (
             <>
+              <Link to={`/classrooms/${id}?tab=students`}>
+                <Button size="sm" variant="outline" title="Manage Students & Tabs">
+                  <Settings2 className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Manage Class</span>
+                </Button>
+              </Link>
               <Button
                 size="sm"
                 variant={screenSharing ? 'danger' : 'secondary'}

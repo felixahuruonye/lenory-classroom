@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Plus, BookOpen, Users, Calendar, AlertCircle } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
+import { useBackendStatus } from '../contexts/BackendStatusContext'
 import { classroomService } from '../services/classroom'
 import type { Classroom } from '../types'
 import { Card, CardContent } from '../components/ui/Card'
@@ -12,7 +13,8 @@ import { EmptyState } from '../components/ui/EmptyState'
 import { formatDate } from '../lib/utils'
 
 export function ClassroomsPage() {
-  const { user, isLecturer } = useAuth()
+  const { user } = useAuth()
+  const { readyVersion } = useBackendStatus()
   const [classrooms, setClassrooms] = useState<Classroom[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -39,7 +41,7 @@ export function ClassroomsPage() {
     return () => {
       mounted = false
     }
-  }, [user])
+  }, [user, readyVersion])
 
   if (loading) return <PageLoader />
 

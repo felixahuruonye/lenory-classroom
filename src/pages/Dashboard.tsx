@@ -12,6 +12,7 @@ import {
   AlertCircle,
 } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
+import { useBackendStatus } from '../contexts/BackendStatusContext'
 import { classroomService } from '../services/classroom'
 import type { Classroom, PracticalSession, ActivityItem } from '../types'
 import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/Card'
@@ -22,6 +23,7 @@ import { formatDate, formatTime, formatRelative } from '../lib/utils'
 
 export function DashboardPage() {
   const { user, isLecturer } = useAuth()
+  const { readyVersion } = useBackendStatus()
   const [classrooms, setClassrooms] = useState<Classroom[]>([])
   const [sessions, setSessions] = useState<PracticalSession[]>([])
   const [activities, setActivities] = useState<ActivityItem[]>([])
@@ -58,13 +60,15 @@ export function DashboardPage() {
     return () => {
       mounted = false
     }
-  }, [user])
+  }, [user, readyVersion])
 
   if (loading) return <PageLoader />
 
   const liveSession = sessions.find((s) => s.status === 'live')
   const upcoming = sessions.filter((s) => s.status === 'scheduled').slice(0, 4)
   const totalStudents = classrooms.reduce((sum, c) => sum + c.studentCount, 0)
+  const ownsAnyClassroom = classrooms.some((c) => c.lecturerId === user?.id)
+  const showStudentCount = isLecturer || ownsAnyClassroom
 
   return (
     <div className="space-y-6 animate-fade-in">
@@ -151,8 +155,8 @@ export function DashboardPage() {
                 <Users className="h-5 w-5 text-emerald-600" />
               </div>
               <div>
-                <p className="text-2xl font-bold">{isLecturer ? totalStudents : classrooms.length}</p>
-                <p className="text-xs text-slate-500">{isLecturer ? 'Students' : 'Joined'}</p>
+                <p className="text-2xl font-bold">{showStudentCount ? totalStudents : classrooms.length}</p>
+                <p className="text-xs text-slate-500">{showStudentCount ? 'Students' : 'Joined'}</p>
               </div>
             </div>
           </CardContent>

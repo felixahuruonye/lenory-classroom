@@ -7,9 +7,17 @@ import { mapLenoryProfile } from '../types'
 import { supabase, hasSupabaseConfig } from '../lib/supabase'
 import { api, ApiError } from '../lib/apiClient'
 
+export class AuthAccountNotFoundError extends Error {
+  constructor(message = 'This email is not registered on LENORY AI.') {
+    super(message)
+    this.name = 'AuthAccountNotFoundError'
+  }
+}
+
 export interface AuthService {
   getSessionAccessToken(): Promise<string | null>
   fetchProfile(): Promise<User | null>
+  checkLenoryEmail(email: string): Promise<{ exists: boolean | null }>
   signInWithEmail(email: string, password: string): Promise<User>
   signInWithGoogle(): Promise<void>
   signOut(): Promise<void>
@@ -38,7 +46,6 @@ async function loadProfileFromApi(sessionUser?: any): Promise<User | null> {
     return sessionUser ? userFromSupabaseAuthUser(sessionUser) : null
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) {
-      // Only treat as signed-out if Supabase itself no longer has a valid user
       const { data } = await supabase.auth.getUser().catch(() => ({ data: { user: null } }))
       if (!data?.user) return null
       return userFromSupabaseAuthUser(data.user)
@@ -63,27 +70,62 @@ class SupabaseAuthService implements AuthService {
     return loadProfileFromApi(data.session.user)
   }
 
+  async checkLenoryEmail(email: string): Promise<{ exists: boolean | null }> {
+    const clean = email.trim().toLowerCase()
+    if (!clean) return { exists: null }
+    try {
+      const controller = new AbortController()
+      const timeout = window.setTimeout(() => controller.abort(), 6000)
+      try {
+        const res = await api.post<{ exists?: boolean }>(
+          '/api/auth/check-email',
+          { email: clean },
+          { auth: false, signal: controller.signal }
+        )
+        return { exists: Boolean(res?.exists) }
+      } finally {
+        window.clearTimeout(timeout)
+      }
+    } catch {
+      return { exists: null }
+    }
+  }
+
   async signInWithEmail(email: string, password: string): Promise<User> {
     if (!hasSupabaseConfig) {
       throw new Error('Supabase authentication is not configured (missing VITE_SUPABASE_URL or VITE_SUPABASE_ANON_KEY).')
     }
+    const cleanEmail = email.trim()
+
+    // Check against LENORY AI Supabase Auth before signing in when backend is awake
+    const preCheck = await this.checkLenoryEmail(cleanEmail)
+    if (preCheck.exists === false) {
+      throw new AuthAccountNotFoundError()
+    }
+
     const { data, error } = await supabase.auth.signInWithPassword({
-      email: email.trim(),
+      email: cleanEmail,
       password,
     })
     if (error) {
+      const msg = (error.message || '').toLowerCase()
+      if (preCheck.exists === null && msg.includes('invalid login credentials')) {
+        // Unknown account or wrong password when backend check timed out
+        throw new AuthAccountNotFoundError(
+          'We could not find or verify this account on LENORY AI.'
+        )
+      }
+      if (preCheck.exists === true && msg.includes('invalid login credentials')) {
+        throw new Error('Incorrect password for your LENORY AI account. Please check your password and try again.')
+      }
       throw new Error(error.message || 'Invalid login credentials')
     }
     if (!data.session?.user) {
       throw new Error('Sign-in failed — no session returned')
     }
-    const profile = await loadProfileFromApi()
+    const profile = await loadProfileFromApi(data.session.user)
     if (!profile) {
-      return mapLenoryProfile({
-        id: data.user!.id,
-        email: data.user!.email,
-        role: 'student',
-      })
+      return userFromSupabaseAuthUser(data.user)
     }
     return profile
   }

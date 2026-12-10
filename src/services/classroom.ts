@@ -137,6 +137,52 @@ export const classroomService = {
     return (Array.isArray(rows) ? rows : []).map(normalizeClassroom)
   },
 
+  async getPublicClassrooms(): Promise<(Classroom & { isJoined?: boolean; scheduledSessions?: PracticalSession[] })[]> {
+    try {
+      const rows = await api.get<any[]>('/api/classroom/public')
+      return (Array.isArray(rows) ? rows : []).map((raw) => ({
+        ...normalizeClassroom(raw),
+        isJoined: Boolean(raw.isJoined ?? raw.joined),
+        scheduledSessions: Array.isArray(raw.scheduledSessions)
+          ? raw.scheduledSessions.map(normalizeSession)
+          : [],
+      }))
+    } catch (err: any) {
+      if (err?.status === 404) return []
+      throw err
+    }
+  },
+
+  async getClassroomPreview(
+    id: string
+  ): Promise<{ classroom: Classroom; scheduledSessions: PracticalSession[]; isMember: boolean } | null> {
+    try {
+      const raw = await api.get<any>(`/api/classroom/preview/${encodeURIComponent(id)}`)
+      if (!raw?.classroom) return null
+      return {
+        classroom: normalizeClassroom(raw.classroom),
+        scheduledSessions: Array.isArray(raw.scheduledSessions)
+          ? raw.scheduledSessions.map(normalizeSession)
+          : [],
+        isMember: Boolean(raw.isMember),
+      }
+    } catch (err: any) {
+      if (err?.status === 404) return null
+      throw err
+    }
+  },
+
+  async joinClassroomByLink(
+    classroomId: string,
+    options?: { viaLink?: boolean }
+  ): Promise<Classroom> {
+    const raw = await api.post<any>(
+      `/api/classroom/${encodeURIComponent(classroomId)}/join`,
+      { viaLink: Boolean(options?.viaLink) }
+    )
+    return normalizeClassroom(raw?.classroom ?? raw)
+  },
+
   async getClassroom(id: string): Promise<Classroom | null> {
     const raw = await api.get<any>(`/api/classroom/${encodeURIComponent(id)}`)
     return raw ? normalizeClassroom(raw) : null

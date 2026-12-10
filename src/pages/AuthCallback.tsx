@@ -35,7 +35,13 @@ export function AuthCallbackPage() {
           if (!again.data.session) throw new Error('No session after OAuth callback')
         }
         await authService.fetchProfile()
-        if (!cancelled) navigate('/dashboard', { replace: true })
+        const savedRedirect = sessionStorage.getItem('lenory_post_login_redirect')
+        sessionStorage.removeItem('lenory_post_login_redirect')
+        const nextPath =
+          savedRedirect && savedRedirect.startsWith('/') && !savedRedirect.startsWith('//')
+            ? savedRedirect
+            : '/dashboard'
+        if (!cancelled) navigate(nextPath, { replace: true })
       } catch (e: any) {
         if (!cancelled) {
           setError(e?.message || 'Authentication failed')

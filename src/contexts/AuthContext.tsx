@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react'
 import type { User } from '../types'
 import { authService } from '../services/auth'
+import { useBackendStatus } from './BackendStatusContext'
 import { supabase, hasSupabaseConfig } from '../lib/supabase'
 
 interface AuthContextValue {
@@ -19,11 +20,22 @@ const AuthContext = createContext<AuthContextValue | null>(null)
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null)
   const [loading, setLoading] = useState(true)
+  const { readyVersion } = useBackendStatus()
 
   const refreshProfile = useCallback(async () => {
     const profile = await authService.fetchProfile()
     setUser(profile)
   }, [])
+
+  useEffect(() => {
+    if (readyVersion > 0 && hasSupabaseConfig) {
+      supabase.auth.getSession().then(({ data }) => {
+        if (data.session?.user) {
+          refreshProfile()
+        }
+      })
+    }
+  }, [readyVersion, refreshProfile])
 
   useEffect(() => {
     let mounted = true

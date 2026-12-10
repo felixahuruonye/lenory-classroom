@@ -19,6 +19,24 @@ export class ApiError extends Error {
   }
 }
 
+type ConnectionListener = (event: 'waking' | 'ready') => void
+const connectionListeners = new Set<ConnectionListener>()
+
+export function onBackendConnectionEvent(listener: ConnectionListener): () => void {
+  connectionListeners.add(listener)
+  return () => connectionListeners.delete(listener)
+}
+
+function emitConnectionEvent(event: 'waking' | 'ready') {
+  connectionListeners.forEach((fn) => {
+    try {
+      fn(event)
+    } catch {
+      // ignore
+    }
+  })
+}
+
 function isAiStudioHost(): boolean {
   if (typeof window === 'undefined') return false
   return window.location.hostname.endsWith('.run.app')
@@ -28,7 +46,7 @@ function getBaseUrl(): string {
   if (isAiStudioHost()) {
     return ''
   }
-  const base = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '')
+  const base = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/$/, '')
   return base
 }
 
@@ -52,12 +70,16 @@ async function fetchWithRetry(
 ): Promise<Response> {
   try {
     const res = await fetch(url, init)
-    if (canRetry && (res.status === 502 || res.status === 503 || res.status === 504)) {
-      await new Promise((r) => setTimeout(r, 1500))
-      return fetch(url, init)
+    if (res.status === 502 || res.status === 503 || res.status === 504) {
+      emitConnectionEvent('waking')
+      if (canRetry) {
+        await new Promise((r) => setTimeout(r, 1500))
+        return fetch(url, init)
+      }
     }
     return res
   } catch (err) {
+    emitConnectionEvent('waking')
     if (canRetry) {
       await new Promise((r) => setTimeout(r, 1500))
       return fetch(url, init)
@@ -109,6 +131,7 @@ export async function apiRequest<T = unknown>(
       method.toUpperCase() === 'GET' && !signal?.aborted
     )
   } catch (err: any) {
+    emitConnectionEvent('waking')
     throw new ApiError(err?.message || 'Network error', 0)
   }
 
@@ -117,6 +140,9 @@ export async function apiRequest<T = unknown>(
   const payload = isJson ? await response.json().catch(() => null) : await response.text()
 
   if (!response.ok) {
+    if (response.status >= 502 && response.status <= 504) {
+      emitConnectionEvent('waking')
+    }
     const message =
       (payload && typeof payload === 'object' && (payload as any).message) ||
       (payload && typeof payload === 'object' && (payload as any).error) ||
@@ -129,6 +155,7 @@ export async function apiRequest<T = unknown>(
     throw new ApiError('Backend returned HTML instead of JSON. Verify VITE_API_BASE_URL.', 502)
   }
 
+  emitConnectionEvent('ready')
   return payload as T
 }
 

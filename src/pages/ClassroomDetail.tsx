@@ -2,10 +2,8 @@ import React, { useEffect, useState } from 'react'
 import { useParams, Link, useSearchParams, useNavigate } from 'react-router-dom'
 import {
   ArrowLeft,
-  Users,
   Calendar,
   FileText,
-  Settings,
   Radio,
   Plus,
   Mail,
@@ -14,8 +12,15 @@ import {
   Clock,
   Download,
   Link as LinkIcon,
+  CheckCircle2,
+  Copy,
+  Loader2,
+  ExternalLink,
+  CreditCard,
 } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
+import { useBackendStatus } from '../contexts/BackendStatusContext'
+import { authService } from '../services/auth'
 import { classroomService } from '../services/classroom'
 import type {
   Classroom,
@@ -44,6 +49,7 @@ export function ClassroomDetailPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const tab = (searchParams.get('tab') as Tab) || 'overview'
   const { user } = useAuth()
+  const { readyVersion } = useBackendStatus()
   const { toast } = useToast()
 
   const [classroom, setClassroom] = useState<Classroom | null>(null)
@@ -58,7 +64,9 @@ export function ClassroomDetailPage() {
   const [inviteOpen, setInviteOpen] = useState(false)
   const [scheduleOpen, setScheduleOpen] = useState(false)
   const [inviteEmail, setInviteEmail] = useState('')
-  const [inviteLenoryId, setInviteLenoryId] = useState('')
+  const [emailCheckState, setEmailCheckState] = useState<'idle' | 'checking' | 'verified' | 'not-found'>('idle')
+  const [inviting, setInviting] = useState(false)
+  const [startingClass, setStartingClass] = useState(false)
   const [sessionTitle, setSessionTitle] = useState('')
   const [sessionDate, setSessionDate] = useState('')
   const [editName, setEditName] = useState('')
@@ -89,9 +97,9 @@ export function ClassroomDetailPage() {
         setSessions(s)
         setFiles(f)
         setInvitations(inv)
-        const ended = s.find((x) => x.status === 'ended')
-        if (ended) {
-          const att = await classroomService.getAttendance(ended.id).catch(() => [])
+        const targetAttendanceSession = s.find((x) => x.status === 'ended') || s.find((x) => x.status === 'live')
+        if (targetAttendanceSession) {
+          const att = await classroomService.getAttendance(targetAttendanceSession.id).catch(() => [])
           if (mounted) setAttendance(att)
         }
       } catch (err: any) {
@@ -106,7 +114,29 @@ export function ClassroomDetailPage() {
     return () => {
       mounted = false
     }
-  }, [id])
+  }, [id, readyVersion])
+
+  // Auto-verify invited email against Supabase Auth while typing
+  useEffect(() => {
+    const trimmed = inviteEmail.trim()
+    if (!inviteOpen || !trimmed || !trimmed.includes('@') || !trimmed.includes('.')) {
+      setEmailCheckState('idle')
+      return
+    }
+    let cancelled = false
+    setEmailCheckState('checking')
+    const timer = window.setTimeout(async () => {
+      const res = await authService.checkLenoryEmail(trimmed)
+      if (cancelled) return
+      if (res.exists === true) setEmailCheckState('verified')
+      else if (res.exists === false) setEmailCheckState('not-found')
+      else setEmailCheckState('idle')
+    }, 450)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [inviteEmail, inviteOpen])
 
   const isLecturer =
     memberRole === 'owner' ||
@@ -115,25 +145,41 @@ export function ClassroomDetailPage() {
 
   const setTab = (t: Tab) => setSearchParams({ tab: t })
 
+  const joinUrl = classroom ? `${window.location.origin}/invitations?join=${classroom.id}` : ''
+
+  const copyPrivateLink = () => {
+    if (!joinUrl) return
+    navigator.clipboard?.writeText(joinUrl)
+    toast('Classroom join link copied', 'success')
+  }
+
   const handleInvite = async () => {
-    if (!classroom || (!inviteEmail && !inviteLenoryId)) {
-      toast('Enter email or LENORY ID', 'error')
+    const cleanEmail = inviteEmail.trim().toLowerCase()
+    if (!classroom || !cleanEmail) {
+      toast('Enter the student email address', 'error')
       return
     }
+    setInviting(true)
     try {
       await classroomService.createInvitation({
         classroomId: classroom.id,
-        email: inviteEmail || undefined,
-        lenoryId: inviteLenoryId || undefined,
+        email: cleanEmail,
       })
       const inv = await classroomService.getInvitations(undefined, classroom.id)
       setInvitations(inv)
-      toast('Invitation sent', 'success')
+      toast(
+        emailCheckState === 'verified'
+          ? 'Invitation created for verified LENORY user'
+          : 'Invitation created — share the join link so they can sign up on LENORY AI and join',
+        'success'
+      )
       setInviteOpen(false)
       setInviteEmail('')
-      setInviteLenoryId('')
+      setEmailCheckState('idle')
     } catch (err: any) {
       toast(err?.message || 'Failed to send invitation', 'error')
+    } finally {
+      setInviting(false)
     }
   }
 
@@ -163,10 +209,42 @@ export function ClassroomDetailPage() {
   const handleStart = async (sessionId: string) => {
     try {
       await classroomService.startSession(sessionId)
-      toast('Session started', 'success')
+      toast('Class started', 'success')
       navigate(`/classrooms/${id}/live?session=${sessionId}`)
     } catch (err: any) {
-      toast(err?.message || 'Failed to start session', 'error')
+      toast(err?.message || 'Failed to start class', 'error')
+    }
+  }
+
+  const handleStartClassNow = async () => {
+    if (!classroom) return
+    const existingLive = sessions.find((s) => s.status === 'live')
+    if (existingLive) {
+      navigate(`/classrooms/${classroom.id}/live?session=${existingLive.id}`)
+      return
+    }
+    const nextScheduled = sessions.find((s) => s.status === 'scheduled')
+    setStartingClass(true)
+    try {
+      if (nextScheduled) {
+        await classroomService.startSession(nextScheduled.id)
+        toast('Class started', 'success')
+        navigate(`/classrooms/${classroom.id}/live?session=${nextScheduled.id}`)
+        return
+      }
+      const created = await classroomService.scheduleSession({
+        classroomId: classroom.id,
+        title: `${classroom.name} — Live Class`,
+        subject: classroom.subject,
+        scheduledAt: new Date().toISOString(),
+      })
+      await classroomService.startSession(created.id)
+      toast('Class started', 'success')
+      navigate(`/classrooms/${classroom.id}/live?session=${created.id}`)
+    } catch (err: any) {
+      toast(err?.message || 'Failed to start class', 'error')
+    } finally {
+      setStartingClass(false)
     }
   }
 
@@ -175,7 +253,7 @@ export function ClassroomDetailPage() {
     try {
       await classroomService.removeMember(id, memberId)
       setMembers((m) => m.filter((x) => x.id !== memberId))
-      toast('Student removed', 'success')
+      toast('Student removed until current session ends', 'success')
     } catch (err: any) {
       toast(err?.message || 'Failed to remove student', 'error')
     }
@@ -212,9 +290,33 @@ export function ClassroomDetailPage() {
   }
 
   const liveSession = sessions.find((s) => s.status === 'live')
+  const isPrivateClassroom = classroom.visibility !== 'public'
 
   return (
     <div className="space-y-6 animate-fade-in">
+      {/* Easy jump-back bar when a class is live */}
+      {liveSession && (
+        <div className="rounded-xl bg-gradient-to-r from-red-600 to-rose-600 p-3.5 text-white flex flex-wrap items-center justify-between gap-3 shadow-md">
+          <div className="flex items-center gap-2.5">
+            <Radio className="h-5 w-5 live-indicator shrink-0" />
+            <div>
+              <p className="text-sm font-semibold">{liveSession.title} is LIVE now</p>
+              <p className="text-xs text-red-100">
+                {isLecturer
+                  ? 'You can manage students or sessions here and jump straight back into class.'
+                  : 'Your lecturer has started the class.'}
+              </p>
+            </div>
+          </div>
+          <Link to={`/classrooms/${id}/live?session=${liveSession.id}`}>
+            <Button size="sm" className="bg-white text-red-700 hover:bg-red-50">
+              <Radio className="h-4 w-4" />
+              {isLecturer ? 'Return to Live Class' : 'Join The Class'}
+            </Button>
+          </Link>
+        </div>
+      )}
+
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-start gap-4">
         <Link to="/classrooms">
@@ -225,6 +327,9 @@ export function ClassroomDetailPage() {
         <div className="flex-1 min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-2xl font-bold truncate">{classroom.name}</h1>
+            <Badge variant={isPrivateClassroom ? 'default' : 'brand'} className="capitalize">
+              {classroom.visibility === 'public' ? 'Public' : 'Private'}
+            </Badge>
             {liveSession && <Badge variant="live" className="live-indicator">LIVE</Badge>}
           </div>
           <p className="text-slate-500 mt-1">
@@ -233,21 +338,47 @@ export function ClassroomDetailPage() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          {liveSession && (
-            <Link to={`/classrooms/${id}/live?session=${liveSession.id}`}>
-              <Button variant="danger">
-                <Radio className="h-4 w-4" /> Join Live
-              </Button>
-            </Link>
+          {!isLecturer && (
+            liveSession ? (
+              <Link to={`/classrooms/${id}/live?session=${liveSession.id}`}>
+                <Button variant="danger">
+                  <Radio className="h-4 w-4" /> Join The Class
+                </Button>
+              </Link>
+            ) : (
+              <Badge variant="default" className="px-3 py-2 text-xs">
+                Waiting for Lecturer to Start
+              </Badge>
+            )
           )}
           {isLecturer && (
             <>
+              <Button
+                variant={liveSession ? 'danger' : 'primary'}
+                onClick={handleStartClassNow}
+                loading={startingClass}
+              >
+                {liveSession ? (
+                  <>
+                    <Radio className="h-4 w-4" /> Open Live Class
+                  </>
+                ) : (
+                  <>
+                    <Play className="h-4 w-4" /> Start The Class
+                  </>
+                )}
+              </Button>
               <Button variant="outline" onClick={() => setInviteOpen(true)}>
                 <Mail className="h-4 w-4" /> Invite
               </Button>
-              <Button onClick={() => setScheduleOpen(true)}>
+              <Button variant="outline" onClick={() => setScheduleOpen(true)}>
                 <Plus className="h-4 w-4" /> Schedule
               </Button>
+              {isPrivateClassroom && (
+                <Button variant="outline" onClick={copyPrivateLink}>
+                  <Copy className="h-4 w-4" /> Copy Link
+                </Button>
+              )}
             </>
           )}
         </div>
@@ -282,7 +413,7 @@ export function ClassroomDetailPage() {
                 <CardTitle>About</CardTitle>
               </CardHeader>
               <CardContent>
-                <p className="text-slate-600 dark:text-slate-300">{classroom.description}</p>
+                <p className="text-slate-600 dark:text-slate-300">{classroom.description || 'No description provided yet.'}</p>
                 <div className="grid grid-cols-2 gap-4 mt-4 text-sm">
                   <div>
                     <p className="text-slate-500">Institution</p>
@@ -290,7 +421,9 @@ export function ClassroomDetailPage() {
                   </div>
                   <div>
                     <p className="text-slate-500">Visibility</p>
-                    <p className="font-medium capitalize">{classroom.visibility}</p>
+                    <p className="font-medium capitalize">
+                      {classroom.visibility === 'public' ? 'Public' : 'Private'}
+                    </p>
                   </div>
                   <div>
                     <p className="text-slate-500">Students</p>
@@ -323,11 +456,13 @@ export function ClassroomDetailPage() {
                       </div>
                       {s.status === 'live' ? (
                         <Link to={`/classrooms/${id}/live?session=${s.id}`}>
-                          <Badge variant="live">LIVE</Badge>
+                          <Button size="sm" variant="danger">
+                            <Radio className="h-3.5 w-3.5" /> {isLecturer ? 'Open Live' : 'Join The Class'}
+                          </Button>
                         </Link>
                       ) : isLecturer ? (
                         <Button size="sm" onClick={() => handleStart(s.id)}>
-                          <Play className="h-3.5 w-3.5" /> Start
+                          <Play className="h-3.5 w-3.5" /> Start The Class
                         </Button>
                       ) : (
                         <Badge>Scheduled</Badge>
@@ -360,8 +495,13 @@ export function ClassroomDetailPage() {
 
       {tab === 'students' && (
         <Card>
-          <CardHeader className="flex flex-row items-center justify-between">
-            <CardTitle>Students ({members.length})</CardTitle>
+          <CardHeader className="flex flex-row items-center justify-between gap-2">
+            <div>
+              <CardTitle>Students ({members.length})</CardTitle>
+              <p className="text-xs text-slate-500 mt-1">
+                Displays each joined user&apos;s LENORY AI name and classroom tag.
+              </p>
+            </div>
             {isLecturer && (
               <Button size="sm" onClick={() => setInviteOpen(true)}>
                 <Mail className="h-4 w-4" /> Invite
@@ -373,9 +513,9 @@ export function ClassroomDetailPage() {
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-slate-100 dark:border-slate-800 text-left text-slate-500">
-                    <th className="px-5 py-3 font-medium">Name</th>
+                    <th className="px-5 py-3 font-medium">LENORY Name</th>
+                    <th className="px-5 py-3 font-medium">Tag</th>
                     <th className="px-5 py-3 font-medium hidden sm:table-cell">LENORY ID</th>
-                    <th className="px-5 py-3 font-medium hidden md:table-cell">Email</th>
                     <th className="px-5 py-3 font-medium">Joined</th>
                     {isLecturer && <th className="px-5 py-3 font-medium">Actions</th>}
                   </tr>
@@ -384,14 +524,25 @@ export function ClassroomDetailPage() {
                   {members.map((m) => (
                     <tr key={m.id}>
                       <td className="px-5 py-3 font-medium">{m.fullName}</td>
+                      <td className="px-5 py-3">
+                        <Badge variant={m.role === 'owner' ? 'brand' : m.role === 'co-lecturer' ? 'warning' : 'success'} className="capitalize">
+                          {m.role}
+                        </Badge>
+                      </td>
                       <td className="px-5 py-3 text-slate-500 hidden sm:table-cell">{m.lenoryId}</td>
-                      <td className="px-5 py-3 text-slate-500 hidden md:table-cell">{m.email}</td>
                       <td className="px-5 py-3 text-slate-500">{formatDate(m.joinedAt)}</td>
                       {isLecturer && (
                         <td className="px-5 py-3">
-                          <Button variant="ghost" size="icon" onClick={() => handleRemove(m.id)}>
-                            <Trash2 className="h-4 w-4 text-red-500" />
-                          </Button>
+                          {m.role !== 'owner' && (
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              onClick={() => handleRemove(m.id)}
+                              title="Remove student until session ends"
+                            >
+                              <Trash2 className="h-4 w-4 text-red-500" />
+                            </Button>
+                          )}
                         </td>
                       )}
                     </tr>
@@ -399,17 +550,29 @@ export function ClassroomDetailPage() {
                 </tbody>
               </table>
             </div>
+            {isLecturer && (
+              <p className="px-5 py-3 text-xs text-slate-500 border-t border-slate-100 dark:border-slate-800">
+                Removing a student prevents them from joining the active session and excludes them from attendance until the session ends.
+              </p>
+            )}
             {isLecturer && invitations.filter((i) => i.status === 'pending').length > 0 && (
-              <div className="px-5 py-4 border-t border-slate-100 dark:border-slate-800">
-                <p className="text-sm font-medium mb-2">Pending invitations</p>
+              <div className="px-5 py-4 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                <p className="text-sm font-medium">Pending invitations</p>
                 {invitations
                   .filter((i) => i.status === 'pending')
                   .map((i) => (
-                    <div key={i.id} className="flex items-center justify-between text-sm py-1">
-                      <span className="text-slate-600 dark:text-slate-400">
+                    <div key={i.id} className="flex items-center justify-between text-sm py-1 gap-2">
+                      <span className="text-slate-600 dark:text-slate-400 truncate">
                         {i.invitedEmail || i.invitedLenoryId}
                       </span>
-                      <Badge variant="warning">Pending</Badge>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <Badge variant="warning">Pending</Badge>
+                        {isPrivateClassroom && (
+                          <Button size="sm" variant="ghost" onClick={copyPrivateLink}>
+                            <Copy className="h-3.5 w-3.5" /> Link
+                          </Button>
+                        )}
+                      </div>
                     </div>
                   ))}
               </div>
@@ -421,13 +584,23 @@ export function ClassroomDetailPage() {
       {tab === 'sessions' && (
         <div className="space-y-4">
           {isLecturer && (
-            <div className="flex justify-end">
-              <Button onClick={() => setScheduleOpen(true)}>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setScheduleOpen(true)}>
                 <Plus className="h-4 w-4" /> Schedule Practical
+              </Button>
+              <Button onClick={handleStartClassNow} loading={startingClass}>
+                <Play className="h-4 w-4" /> Start The Class
               </Button>
             </div>
           )}
           <div className="grid gap-3">
+            {sessions.length === 0 && (
+              <Card>
+                <CardContent className="py-6 text-center text-sm text-slate-500">
+                  No practical sessions yet.
+                </CardContent>
+              </Card>
+            )}
             {sessions.map((s) => (
               <Card key={s.id}>
                 <CardContent className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -456,13 +629,13 @@ export function ClassroomDetailPage() {
                     {s.status === 'live' && (
                       <Link to={`/classrooms/${id}/live?session=${s.id}`}>
                         <Button size="sm" variant="danger">
-                          <Radio className="h-3.5 w-3.5" /> Join
+                          <Radio className="h-3.5 w-3.5" /> {isLecturer ? 'Open Live Class' : 'Join The Class'}
                         </Button>
                       </Link>
                     )}
                     {s.status === 'scheduled' && isLecturer && (
                       <Button size="sm" onClick={() => handleStart(s.id)}>
-                        <Play className="h-3.5 w-3.5" /> Start
+                        <Play className="h-3.5 w-3.5" /> Start The Class
                       </Button>
                     )}
                   </div>
@@ -476,9 +649,14 @@ export function ClassroomDetailPage() {
       {tab === 'files' && (
         <Card>
           <CardHeader className="flex flex-row items-center justify-between">
-            <CardTitle>Shared Files</CardTitle>
+            <div>
+              <CardTitle>Shared Files</CardTitle>
+              <p className="text-xs text-slate-500 mt-1">
+                Course handouts, starter code, PDFs, and study resources shared with classroom members.
+              </p>
+            </div>
             {isLecturer && (
-              <Button size="sm" variant="outline" onClick={() => toast('File upload will connect to backend storage', 'info')}>
+              <Button size="sm" variant="outline" onClick={() => toast('Upload files via live code sync or backend storage', 'info')}>
                 <Plus className="h-4 w-4" /> Upload
               </Button>
             )}
@@ -499,9 +677,17 @@ export function ClassroomDetailPage() {
                     </p>
                   </div>
                 </div>
-                <Button variant="ghost" size="icon" onClick={() => toast('Download will be available with backend', 'info')}>
-                  <Download className="h-4 w-4" />
-                </Button>
+                {f.url ? (
+                  <a href={f.url} target="_blank" rel="noopener noreferrer">
+                    <Button variant="ghost" size="icon">
+                      <Download className="h-4 w-4" />
+                    </Button>
+                  </a>
+                ) : (
+                  <Button variant="ghost" size="icon" onClick={() => toast('No download URL attached to this file', 'info')}>
+                    <Download className="h-4 w-4" />
+                  </Button>
+                )}
               </div>
             ))}
           </CardContent>
@@ -515,7 +701,7 @@ export function ClassroomDetailPage() {
           </CardHeader>
           <CardContent>
             {attendance.length === 0 ? (
-              <p className="text-sm text-slate-500">Attendance records appear after sessions end.</p>
+              <p className="text-sm text-slate-500">Attendance records appear when students join a session and after sessions end.</p>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
@@ -531,7 +717,9 @@ export function ClassroomDetailPage() {
                       <tr key={a.id}>
                         <td className="py-3 font-medium">{a.userName}</td>
                         <td className="py-3 text-slate-500">{formatTime(a.joinedAt)}</td>
-                        <td className="py-3 text-slate-500">{a.durationMinutes} min</td>
+                        <td className="py-3 text-slate-500">
+                          {a.durationMinutes != null ? `${a.durationMinutes} min` : 'Active'}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -568,68 +756,104 @@ export function ClassroomDetailPage() {
               )}
             </CardContent>
           </Card>
+
+          {isPrivateClassroom ? (
+            <Card>
+              <CardHeader>
+                <CardTitle>Private Join Link</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <div className="flex gap-2">
+                  <Input
+                    readOnly
+                    value={joinUrl}
+                    className="font-mono text-xs"
+                  />
+                  <Button variant="outline" onClick={copyPrivateLink}>
+                    <LinkIcon className="h-4 w-4" />
+                  </Button>
+                </div>
+                <p className="text-xs text-slate-500 mt-2">
+                  Only students who receive this link or an email invite can access this private classroom and see its scheduled classes.
+                </p>
+              </CardContent>
+            </Card>
+          ) : (
+            <Card>
+              <CardHeader>
+                <CardTitle>Public Discovery</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <p className="text-sm text-slate-500">
+                  This classroom is Public. Any signed-in LENORY user can find and join it from their Invitations page.
+                </p>
+              </CardContent>
+            </Card>
+          )}
+
           <Card>
             <CardHeader>
-              <CardTitle>Invitation Link</CardTitle>
+              <CardTitle className="flex items-center gap-2">
+                <CreditCard className="h-4 w-4 text-brand-600" />
+                LENORY Plan &amp; Paystack Billing
+              </CardTitle>
             </CardHeader>
-            <CardContent>
-              <div className="flex gap-2">
-                <Input
-                  readOnly
-                  value={`${window.location.origin}/invitations`}
-                  className="font-mono text-xs"
-                />
-                <Button
-                  variant="outline"
-                  onClick={() => {
-                    navigator.clipboard?.writeText(`${window.location.origin}/invitations`)
-                    toast('Link copied', 'success')
-                  }}
-                >
-                  <LinkIcon className="h-4 w-4" />
-                </Button>
+            <CardContent className="space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-sm text-slate-500">Your current LENORY tier</span>
+                <Badge variant="brand" className="uppercase">
+                  {user?.subscriptionTier || 'free'}
+                </Badge>
               </div>
-              <p className="text-xs text-slate-500 mt-2">Students can accept invitations from their Invitations page</p>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardHeader>
-              <CardTitle>Pricing & Entitlements</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <p className="text-sm text-slate-500 mb-3">
-                Classroom subscriptions will use the existing LENORY Paystack infrastructure. Pricing is configurable by platform admins.
+              <p className="text-sm text-slate-500">
+                Classroom AI &amp; student entitlements share your existing LENORY AI Paystack subscription and credit wallet.
               </p>
-              <Badge variant="brand">Placeholder — not activated</Badge>
+              <a
+                href="https://lenory-backend.onrender.com"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 text-sm font-medium text-brand-600 hover:underline"
+              >
+                Manage subscription on LENORY AI <ExternalLink className="h-3.5 w-3.5" />
+              </a>
             </CardContent>
           </Card>
         </div>
       )}
 
-      {/* Invite modal */}
-      <Modal open={inviteOpen} onClose={() => setInviteOpen(false)} title="Invite Students">
+      {/* Invite modal — Email only with live Supabase Auth verification */}
+      <Modal open={inviteOpen} onClose={() => setInviteOpen(false)} title="Invite Student by Email">
         <div className="space-y-4">
           <Input
-            label="Email address"
-            placeholder="student@university.edu.ng"
+            label="Student email address"
+            type="email"
+            placeholder="student@university.edu"
             value={inviteEmail}
             onChange={(e) => setInviteEmail(e.target.value)}
           />
-          <div className="relative">
-            <div className="absolute inset-0 flex items-center">
-              <div className="w-full border-t border-slate-200 dark:border-slate-700" />
+
+          {/* Live verification card below input */}
+          {emailCheckState === 'checking' && (
+            <div className="flex items-center gap-2 px-3 py-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 text-xs text-slate-600 dark:text-slate-300">
+              <Loader2 className="h-4 w-4 animate-spin text-brand-600" />
+              <span>Verifying email with LENORY Supabase Auth...</span>
             </div>
-            <div className="relative flex justify-center text-xs">
-              <span className="px-2 bg-white dark:bg-slate-900 text-slate-500">or</span>
+          )}
+
+          {emailCheckState === 'verified' && (
+            <div className="flex items-center gap-2 px-3 py-2.5 rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 text-xs font-medium text-emerald-700 dark:text-emerald-300">
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
+              <span>Verified LENORY User — this email can log in and see the invitation.</span>
             </div>
-          </div>
-          <Input
-            label="LENORY ID"
-            placeholder="LEN-90122"
-            value={inviteLenoryId}
-            onChange={(e) => setInviteLenoryId(e.target.value)}
-          />
-          <Button className="w-full" onClick={handleInvite}>
+          )}
+
+          {emailCheckState === 'not-found' && (
+            <div className="flex items-center gap-2 px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-xs font-medium text-slate-600 dark:text-slate-300">
+              <span>Not a Lenory User — they will need to sign up on LENORY AI first.</span>
+            </div>
+          )}
+
+          <Button className="w-full" onClick={handleInvite} loading={inviting}>
             Send Invitation
           </Button>
         </div>
