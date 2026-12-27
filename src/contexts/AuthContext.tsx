@@ -49,8 +49,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setUser(null)
       return
     }
-    const profile = await authService.fetchProfile()
-    setUser(profile)
+    try {
+      const profile = await authService.fetchProfile()
+      setUser(profile)
+    } catch {
+      setUser(null)
+    }
   }, [])
 
   const refreshEmailVerification = useCallback(async () => {
@@ -108,6 +112,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setEmailVerified(null)
           setAuthEmail(null)
         }
+      } catch {
+        if (mounted) setUser(null)
       } finally {
         if (mounted) setLoading(false)
       }
@@ -119,7 +125,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return () => { mounted = false }
     }
 
-    const { data: sub } = supabase.auth.onAuthStateChange(async (event, session) => {
+    const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
       if (!mounted) return
       if (event === 'SIGNED_OUT') {
         setUser(null)
@@ -132,8 +138,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setAuthEmail(session.user.email || null)
         setEmailVerified(verified)
         if (verified) {
-          const profile = await authService.fetchProfile()
-          if (mounted) setUser(profile)
+          // Do not await another Supabase request inside onAuthStateChange.
+          void Promise.resolve().then(async () => {
+            const profile = await authService.fetchProfile().catch(() => null)
+            if (mounted) setUser(profile)
+          })
         } else {
           setUser(null)
         }
