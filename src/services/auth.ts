@@ -20,6 +20,7 @@ export interface AuthService {
   checkLenoryEmail(email: string): Promise<{ exists: boolean | null }>
   signInWithEmail(email: string, password: string): Promise<User>
   signInWithGoogle(): Promise<void>
+  resendVerificationEmail(email: string): Promise<void>
   signOut(): Promise<void>
 }
 
@@ -66,7 +67,7 @@ class SupabaseAuthService implements AuthService {
   async fetchProfile(): Promise<User | null> {
     if (!hasSupabaseConfig) return null
     const { data } = await supabase.auth.getSession()
-    if (!data.session?.user) return null
+    if (!data.session?.user || !data.session.user.email_confirmed_at) return null
     return loadProfileFromApi(data.session.user)
   }
 
@@ -143,6 +144,18 @@ class SupabaseAuthService implements AuthService {
     if (error) {
       throw new Error(error.message || 'Google sign-in failed')
     }
+  }
+
+  async resendVerificationEmail(email: string): Promise<void> {
+    if (!hasSupabaseConfig) throw new Error('Supabase authentication is not configured.')
+    const cleanEmail = email.trim().toLowerCase()
+    if (!cleanEmail) throw new Error('Enter the email address for your LENORY account.')
+    const { error } = await supabase.auth.resend({
+      type: 'signup',
+      email: cleanEmail,
+      options: { emailRedirectTo: `${window.location.origin}/auth/callback` },
+    })
+    if (error) throw new Error(error.message || 'Could not resend the verification email.')
   }
 
   async signOut(): Promise<void> {
