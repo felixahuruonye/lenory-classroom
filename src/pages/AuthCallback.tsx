@@ -29,10 +29,15 @@ export function AuthCallbackPage() {
 
         const { data, error: sessionError } = await supabase.auth.getSession()
         if (sessionError) throw new Error(sessionError.message)
-        if (!data.session) {
+        let session = data.session
+        if (!session) {
           await new Promise((r) => setTimeout(r, 400))
           const again = await supabase.auth.getSession()
-          if (!again.data.session) throw new Error('No session after OAuth callback')
+          session = again.data.session
+          if (!session) throw new Error('No session after authentication callback')
+        }
+        if (!session.user.email_confirmed_at) {
+          throw new Error('Your LENORY email is not verified yet. Return to sign in and request a new verification email.')
         }
         await authService.fetchProfile()
         const savedRedirect = sessionStorage.getItem('lenory_post_login_redirect')

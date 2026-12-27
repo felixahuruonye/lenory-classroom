@@ -42,7 +42,7 @@ function getSafeTargetPath(location: ReturnType<typeof useLocation>): string {
 }
 
 export function LoginPage() {
-  const { user, signIn, signInWithGoogle, loading } = useAuth()
+  const { user, signIn, signInWithGoogle, resendVerificationEmail, loading } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
   const { toast } = useToast()
@@ -51,6 +51,8 @@ export function LoginPage() {
   const [submitting, setSubmitting] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
   const [signupModalOpen, setSignupModalOpen] = useState(false)
+  const [verificationEmail, setVerificationEmail] = useState<string | null>(null)
+  const [resendingVerification, setResendingVerification] = useState(false)
 
   const targetPath = getSafeTargetPath(location)
 
@@ -100,10 +102,30 @@ export function LoginPage() {
         return
       }
       const msg = err?.message || 'Sign in failed'
+      if (/email not confirmed|email not verified|not confirmed/i.test(msg)) {
+        setVerificationEmail(email.trim())
+        setFormError(null)
+        return
+      }
       setFormError(msg)
       toast(msg, 'error')
     } finally {
       setSubmitting(false)
+    }
+  }
+
+  const handleResendVerification = async () => {
+    if (!verificationEmail) return
+    setResendingVerification(true)
+    try {
+      await resendVerificationEmail(verificationEmail)
+      toast('Verification email sent. Check your inbox.', 'success')
+    } catch (err: any) {
+      const msg = err?.message || 'Could not resend verification email'
+      setFormError(msg)
+      toast(msg, 'error')
+    } finally {
+      setResendingVerification(false)
     }
   }
 
@@ -198,6 +220,25 @@ export function LoginPage() {
                 {formError}
               </p>
             )}
+          {verificationEmail && (
+            <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 dark:bg-amber-950/30 dark:border-amber-800 p-4 space-y-3">
+              <div className="flex items-start gap-2">
+                <ShieldAlert className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
+                <div>
+                  <p className="text-sm font-semibold text-amber-900 dark:text-amber-200">Verify your LENORY account</p>
+                  <p className="text-xs mt-1 text-amber-800 dark:text-amber-300">
+                    This account has not confirmed its email address: {verificationEmail}. Verify it before signing in to Classroom.
+                  </p>
+                </div>
+              </div>
+              <Button type="button" className="w-full" onClick={handleResendVerification} loading={resendingVerification}>
+                <Mail className="h-4 w-4" /> Resend verification email
+              </Button>
+              <button type="button" className="w-full text-xs text-slate-600 dark:text-slate-300 underline" onClick={() => setVerificationEmail(null)}>
+                I have verified — try signing in again
+              </button>
+            </div>
+          )}
             <Button type="submit" className="w-full" size="lg" loading={submitting} disabled={!hasSupabaseConfig}>
               <Mail className="h-4 w-4" />
               Sign in with Email
